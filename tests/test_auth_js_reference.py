@@ -3,7 +3,7 @@
 ``awesome_python_auth/ui_assets/auth.js`` is vendored from awesome-node-auth
 ``src/ui/assets/auth.js`` (git blob ``ca41f0a21d59967f526928bbff233242f36726b4``,
 last changed in commit ``cc01e99``; the same bytes ship as
-``dist/ui-assets/auth.js`` in ``@awesome-lang-auth/node`` 1.10.8).  Until 2.0.0
+``dist/ui-assets/auth.js`` in ``@awesome-lang-auth/node`` 1.10.8).  Until 1.12.0
 the copy here had lost its first line (``/**``), so browsers rejected the file
 with a syntax error and ``window.AwesomeNodeAuth`` was never defined.
 
@@ -56,7 +56,7 @@ class TestBundledAuthJs:
         assert hashlib.sha256(data).hexdigest() == AUTH_JS_REFERENCE_SHA256
 
     def test_file_starts_with_the_doc_comment(self):
-        # The line the 1.x copy was missing.
+        # The line the copy shipped up to 1.1.0 was missing.
         assert AUTH_JS.read_bytes().startswith(b"/**\n * Universal Authentication Service")
 
     @pytest.mark.parametrize("pages", [False, True], ids=["router-only", "with-pages"])
