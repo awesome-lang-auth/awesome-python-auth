@@ -4,11 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>awesome-python-auth Admin</title>
-  <link rel="stylesheet" href="admin.css">
+  <link rel="stylesheet" href="{{ADMIN_ASSETS_BASE}}/admin.css">
 </head>
 <body>
 
-<!-- Login screen (shown when unauthenticated) -->
+<!-- Login screen: build_admin_router removes everything between the LOGIN markers
+     when the request carries a session that passes the admin access policy. -->
+<!--LOGIN_START-->
 <div id="login">
   <div class="login-card">
     <h1>&#128272; Admin Panel</h1>
@@ -21,6 +23,7 @@
     <div id="login-error" class="alert alert-error" style="margin-top:.75rem;display:none;"></div>
   </div>
 </div>
+<!--LOGIN_END-->
 
 <!-- Main app (shown when authenticated) -->
 <div id="app">
@@ -35,13 +38,8 @@
   <main id="main"></main>
 </div>
 
-<script>
-// Injected at runtime by build_admin_router — may be overridden by the Python backend
-window.__ADMIN_CONFIG__ = {
-  apiBase: window.location.pathname.replace(/\/$/, ''),
-  features: {},
-};
-</script>
-<script src="admin.js"></script>
+<!-- build_admin_router injects the runtime config read by admin.js and the assets base path -->
+<script>window.__ADMIN_CONFIG__ = {{ADMIN_CONFIG_JSON}};</script>
+<script src="{{ADMIN_ASSETS_BASE}}/admin.js"></script>
 </body>
 </html>

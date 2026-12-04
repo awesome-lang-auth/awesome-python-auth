@@ -12,6 +12,21 @@ Three access policies mirror ``awesome-node-auth``'s ``AdminAccessPolicy``:
 - ``"first-user"`` — only the user with the lexicographically smallest ID.
 - ``"open"`` — no restriction; useful behind a VPN / IP allow-list.
 
+Panel and sign-in
+-----------------
+``GET <prefix>`` serves ``ui_assets/admin.html`` with the runtime configuration
+read by ``admin.js`` injected as ``window.__ADMIN_CONFIG__`` (the mount prefix
+as ``base``, ``sessionBased: true`` and the ``feat*`` tab flags), and with
+absolute links to ``<prefix>/assets/admin.css`` and ``<prefix>/assets/admin.js``,
+which the router serves without authentication.  The sign-in form is left in
+the page unless the request carries a session that passes the access policy.
+
+``POST <prefix>/login`` signs in with ``{"email", "password"}`` through the same
+code path as ``POST <api_prefix>/login`` (same session, same cookies), refusing
+users who fail the access policy or have two-factor authentication enabled;
+``POST <prefix>/logout`` revokes the session and clears the cookies like
+``POST <api_prefix>/logout``.  Both answer errors as ``{"error": "..."}``.
+
 Usage::
 
     from awesome_python_auth import build_admin_router, AuthConfig
@@ -32,20 +47,47 @@ Usage::
 
 from __future__ import annotations
 
-import os
+import json
+import logging
+import re
+from datetime import datetime, timezone
+from html import escape as _html_escape
 from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials
 
-from .dependencies import get_current_user
+from .dependencies import _bearer_scheme, get_current_user
 from .events import AuthEventNames
 from .models import AuthUser, SessionInfo, SettingsStore, StoredUser, UserStore
-from .router import _request_event_context
+from .router import (
+    _authenticate_password,
+    _create_login_session,
+    _end_request_session,
+    _event_email,
+    _request_event_context,
+    _write_session_cookies,
+)
 
 _ASSETS_DIR = Path(__file__).parent / "ui_assets"
+
+logger = logging.getLogger(__name__)
+
+# Markers in ui_assets/admin.html replaced by _render_admin_html().
+_LOGIN_START = "<!--LOGIN_START-->"
+_LOGIN_END = "<!--LOGIN_END-->"
+_ASSETS_BASE_PLACEHOLDER = "{{ADMIN_ASSETS_BASE}}"
+_CONFIG_PLACEHOLDER = "{{ADMIN_CONFIG_JSON}}"
+_PLACEHOLDER_RE = re.compile(r"\{\{(ADMIN_ASSETS_BASE|ADMIN_CONFIG_JSON)\}\}")
+
+_NO_STORE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+_ASSET_CACHE_HEADERS = {"Cache-Control": "public, max-age=3600"}
 
 # ---------------------------------------------------------------------------
 # Access-policy type
@@ -87,6 +129,67 @@ async def _check_admin(
     raise HTTPException(status_code=403, detail="Unknown access policy")
 
 
+def _is_json_content_type(value: str | None) -> bool:
+    """Return True when FastAPI would parse a body with this Content-Type as JSON.
+
+    Mirrors FastAPI's request-body rule: a missing header, ``application/json``
+    or any ``application/*+json`` subtype.
+    """
+    if not value:
+        return True
+    media_type = value.split(";", 1)[0].strip().lower()
+    maintype, _, subtype = media_type.partition("/")
+    return maintype == "application" and (subtype == "json" or subtype.endswith("+json"))
+
+
+# ---------------------------------------------------------------------------
+# Panel HTML
+# ---------------------------------------------------------------------------
+
+
+def _render_admin_html(
+    template: str,
+    *,
+    base: str,
+    config: dict[str, Any],
+    show_login: bool,
+) -> str:
+    """Render ``admin.html``: inject *config*, absolute asset URLs, login block.
+
+    *base* is the mount path of the admin router without a trailing slash.
+    The sign-in block between the ``LOGIN_START`` / ``LOGIN_END`` markers is
+    kept only when *show_login* is true.  Raises :class:`RuntimeError` when
+    the template lacks one of the markers, rather than serving a half-rendered
+    page.
+    """
+    if (
+        template.count(_LOGIN_START) != 1
+        or template.count(_LOGIN_END) != 1
+        or template.index(_LOGIN_END) < template.index(_LOGIN_START)
+        or template.count(_CONFIG_PLACEHOLDER) != 1
+        or _ASSETS_BASE_PLACEHOLDER not in template
+    ):
+        raise RuntimeError(
+            "admin.html is missing the markers build_admin_router relies on "
+            f"({_LOGIN_START}, {_LOGIN_END}, {_CONFIG_PLACEHOLDER}, {_ASSETS_BASE_PLACEHOLDER})"
+        )
+
+    start = template.index(_LOGIN_START)
+    end = template.index(_LOGIN_END) + len(_LOGIN_END)
+    if show_login:
+        html = template[:start] + template[start + len(_LOGIN_START):end - len(_LOGIN_END)] + template[end:]
+    else:
+        html = template[:start] + template[end:]
+
+    # json.dumps escapes quotes and non-ASCII; "<" is escaped too so that the
+    # JSON cannot close the surrounding <script> element.
+    config_json = json.dumps(config).replace("<", "\\u003c")
+    assets_base = _html_escape(base + "/assets", quote=True)
+    replacements = {"ADMIN_ASSETS_BASE": assets_base, "ADMIN_CONFIG_JSON": config_json}
+    # One pass, so injected values are never scanned for placeholders.
+    return _PLACEHOLDER_RE.sub(lambda m: replacements[m.group(1)], html)
+
+
 # ---------------------------------------------------------------------------
 # Factory
 # ---------------------------------------------------------------------------
@@ -105,8 +208,18 @@ def build_admin_router(
     webhook_store: Any = None,
     access_policy: AdminAccessPolicy = "is-admin-flag",
     event_bus: Any = None,
+    base_url: str | None = None,
 ) -> APIRouter:
     """Return a configured admin :class:`fastapi.APIRouter`.
+
+    Routes (relative to the prefix the router is mounted under):
+
+    - ``GET ""`` and ``GET "/"`` — the admin panel (HTML, never 401/403).
+    - ``GET /assets/admin.js`` and ``GET /assets/admin.css`` — its static
+      assets, served without authentication.
+    - ``POST /login`` and ``POST /logout`` — session sign-in and sign-out for
+      the panel (see the module docstring).
+    - ``/api/...`` — the admin REST API, guarded by *access_policy*.
 
     Parameters
     ----------
@@ -124,22 +237,78 @@ def build_admin_router(
         enables the Tenants tab.
     settings_store:
         Optional :class:`~awesome_python_auth.models.SettingsStore` —
-        enables the Settings tab.
+        backs ``GET``/``PUT /api/settings``.  The panel's Control tab stays
+        hidden: it also calls ``PATCH /api/settings/ui``, not provided here.
     linked_accounts_store:
         Optional :class:`~awesome_python_auth.linked_accounts.LinkedAccountsStore` —
         enables linked-accounts display per user.
     api_key_store:
-        Optional — enables the API Keys tab.
+        Optional — backs ``GET /api/api-keys`` and
+        ``DELETE /api/api-keys/{key_id}``.  The panel's API Keys tab stays
+        hidden: it also calls endpoints not provided here.
     webhook_store:
-        Optional — enables the Webhooks tab.
+        Optional — backs ``GET /api/webhooks``.  The panel's Webhooks tab
+        stays hidden: it also calls endpoints not provided here.
     access_policy:
         One of ``"is-admin-flag"`` (default), ``"first-user"``, or ``"open"``.
     event_bus:
         Optional :class:`~awesome_python_auth.events.AuthEventBus` instance
         for auto-publishing admin and role lifecycle events.
+    base_url:
+        Optional public path of the admin router (for example when a reverse
+        proxy rewrites the path).  It becomes ``base`` in the injected
+        configuration and the prefix of the asset URLs.  Defaults to the path
+        the panel was requested at, without a trailing slash.
+
+    The ``feat*`` flags injected into the page are true only for tabs whose
+    ``admin.js`` calls all have an endpoint here: Sessions (*session_store*),
+    Roles & Permissions (*rbac_store*), Tenants (*tenant_store*) and linked
+    accounts (*linked_accounts_store*).  The Control, API Keys, Webhooks,
+    metadata, 2FA-policy, templates and upload tabs stay hidden, because they
+    call endpoints this router does not provide.
     """
     router = APIRouter()
     effective_event_bus = event_bus if event_bus is not None else getattr(config, "event_bus", None)
+
+    def _emit(event_name: str, payload: dict[str, Any], request: Request | None) -> None:
+        if effective_event_bus is None:
+            return
+        merged = {**_request_event_context(request), **payload}
+        clean = {k: v for k, v in merged.items() if v is not None}
+        if isinstance(clean.get("data"), dict):
+            clean["data"] = {k: v for k, v in clean["data"].items() if v is not None}
+        try:
+            effective_event_bus.publish(event_name, clean)
+        except Exception:
+            logger.exception("AuthEventBus: error publishing %s", event_name)
+
+    def _error(status_code: int, message: str) -> JSONResponse:
+        # admin.js reads ``error`` from failed responses.
+        return JSONResponse({"error": message}, status_code=status_code)
+
+    # Runtime configuration read by admin.js (window.__ADMIN_CONFIG__).
+    feature_flags: dict[str, Any] = {
+        "sessionBased": True,
+        "featSessions": session_store is not None,
+        "featRoles": rbac_store is not None,
+        # GET/PUT /api/users/{id}/metadata: not provided.
+        "featMetadata": False,
+        "featTenants": tenant_store is not None,
+        # POST /api/2fa-policy: not provided.
+        "feat2faPolicy": False,
+        # PATCH /api/settings/ui: not provided.
+        "featControl": False,
+        "featLinkedAccounts": linked_accounts_store is not None,
+        # POST /api/api-keys and DELETE /api/api-keys/{id}/revoke: not provided.
+        "featApiKeys": False,
+        # POST, PATCH and DELETE /api/webhooks: not provided.
+        "featWebhooks": False,
+        # /api/templates/*: not provided.
+        "featTemplates": False,
+        # /api/upload/*: not provided.
+        "featUpload": False,
+        "uploadBaseUrl": "",
+    }
 
     # ------------------------------------------------------------------
     # Admin guard dependency
@@ -152,16 +321,137 @@ def build_admin_router(
         return await _check_admin(user, user_store, access_policy)
 
     # ------------------------------------------------------------------
+    # Static assets (public)
+    # ------------------------------------------------------------------
+
+    @router.get("/assets/admin.js", include_in_schema=False)
+    async def admin_js() -> FileResponse:
+        return FileResponse(
+            _ASSETS_DIR / "admin.js",
+            media_type="application/javascript",
+            headers=_ASSET_CACHE_HEADERS,
+        )
+
+    @router.get("/assets/admin.css", include_in_schema=False)
+    async def admin_css() -> FileResponse:
+        return FileResponse(
+            _ASSETS_DIR / "admin.css",
+            media_type="text/css",
+            headers=_ASSET_CACHE_HEADERS,
+        )
+
+    # ------------------------------------------------------------------
     # Serve admin HTML SPA
     # ------------------------------------------------------------------
 
     @router.get("/", response_class=HTMLResponse, include_in_schema=False)
     @router.get("", response_class=HTMLResponse, include_in_schema=False)
-    async def admin_ui() -> HTMLResponse:
+    async def admin_ui(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    ) -> HTMLResponse:
         html_path = _ASSETS_DIR / "admin.html"
         if not html_path.exists():
             return HTMLResponse("<h1>Admin UI not found</h1>", status_code=404)
-        return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+        # The page itself never answers 401/403: without a session that passes
+        # the access policy it is served with the sign-in form.
+        authorized = False
+        try:
+            user = await get_current_user(request, credentials)
+            await _check_admin(user, user_store, access_policy)
+            authorized = True
+        except HTTPException:
+            authorized = False
+
+        base = (base_url if base_url is not None else request.url.path).rstrip("/")
+        html = _render_admin_html(
+            html_path.read_text(encoding="utf-8"),
+            base=base,
+            config={"base": base, **feature_flags},
+            show_login=not authorized,
+        )
+        return HTMLResponse(html, headers=_NO_STORE_HEADERS)
+
+    # ------------------------------------------------------------------
+    # Session sign-in / sign-out for the panel
+    # ------------------------------------------------------------------
+
+    @router.post("/login", include_in_schema=False)
+    async def admin_login(request: Request) -> JSONResponse:
+        # Parse the body only when it is declared as JSON, as FastAPI does for
+        # POST <api_prefix>/login: a cross-site form can send a JSON-looking
+        # body as text/plain without a CORS preflight (login CSRF).
+        body: Any = None
+        if _is_json_content_type(request.headers.get("content-type")):
+            try:
+                body = await request.json()
+            except Exception:
+                body = None
+        if not isinstance(body, dict):
+            return _error(400, "Invalid request body")
+        email = body.get("email")
+        password = body.get("password")
+        if not isinstance(email, str) or not email.strip() or not isinstance(password, str) or not password:
+            return _error(400, "Email and password are required")
+
+        # Same credential check as POST <api_prefix>/login.
+        stored = await _authenticate_password(user_store, email, password)
+        if stored is None:
+            fail_data: dict[str, Any] = {"method": "password"}
+            email_clean = _event_email(email)
+            if email_clean:
+                fail_data["email"] = email_clean
+            _emit(AuthEventNames.AUTH_LOGIN_FAILED, {"data": fail_data}, request)
+            return _error(401, "Invalid credentials")
+
+        # The panel has no second-factor step: never issue a session that
+        # skips it.
+        if stored.is_totp_enabled:
+            return _error(
+                403,
+                "Two-factor authentication is enabled for this account and the admin "
+                "panel cannot complete it. Sign in through the application's login "
+                "page, then reopen the admin panel.",
+            )
+
+        # Apply the access policy before any session or cookie exists.
+        try:
+            await _check_admin(stored.to_auth_user(), user_store, access_policy)
+        except HTTPException as exc:
+            message = exc.detail if isinstance(exc.detail, str) else "Admin privileges required"
+            return _error(exc.status_code, message)
+
+        access_token, refresh_token, session = await _create_login_session(
+            config, user_store, stored, request
+        )
+        stored.last_login = datetime.now(timezone.utc)
+        await user_store.update(stored)
+        _emit(
+            AuthEventNames.AUTH_LOGIN_SUCCESS,
+            {
+                "userId": stored.id,
+                "tenantId": getattr(stored, "tenant_id", None),
+                "sessionId": session.handle if session else None,
+                "data": {"method": "password"},
+            },
+            request,
+        )
+        response = JSONResponse({"success": True})
+        _write_session_cookies(config, response, access_token, refresh_token)
+        return response
+
+    @router.post("/logout", include_in_schema=False)
+    async def admin_logout(request: Request) -> JSONResponse:
+        response = JSONResponse({"success": True})
+        # Same as POST <api_prefix>/logout: revoke the session, clear cookies.
+        user_id, handle = await _end_request_session(config, user_store, request, response)
+        _emit(
+            AuthEventNames.AUTH_LOGOUT,
+            {"userId": user_id, "sessionId": handle},
+            request,
+        )
+        return response
 
     # ------------------------------------------------------------------
     # Health / ping
