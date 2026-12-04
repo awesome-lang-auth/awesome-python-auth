@@ -224,14 +224,18 @@ def build_admin_router(
         enables the Tenants tab.
     settings_store:
         Optional :class:`~awesome_python_auth.models.SettingsStore` —
-        enables the Settings tab.
+        backs ``GET``/``PUT /api/settings``.  The panel's Control tab stays
+        hidden: it also calls ``PATCH /api/settings/ui``, not provided here.
     linked_accounts_store:
         Optional :class:`~awesome_python_auth.linked_accounts.LinkedAccountsStore` —
         enables linked-accounts display per user.
     api_key_store:
-        Optional — enables the API Keys tab.
+        Optional — backs ``GET /api/api-keys`` and
+        ``DELETE /api/api-keys/{key_id}``.  The panel's API Keys tab stays
+        hidden: it also calls endpoints not provided here.
     webhook_store:
-        Optional — enables the Webhooks tab.
+        Optional — backs ``GET /api/webhooks``.  The panel's Webhooks tab
+        stays hidden: it also calls endpoints not provided here.
     access_policy:
         One of ``"is-admin-flag"`` (default), ``"first-user"``, or ``"open"``.
     event_bus:
