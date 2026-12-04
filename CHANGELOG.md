@@ -145,8 +145,6 @@ version 2 were never published to PyPI and are part of this release.
 - `POST /change-email/confirm` in cookie mode no longer fails with a server error when it
   re-issues the auth cookies (#13).
 - Test-only: the router tests pass with pytest-asyncio 1.4.0 (#12).
-
----
 - The admin panel was unusable (#20, #21): `admin.js` and `admin.css` were referenced by
   the page but never served (now `GET <admin_prefix>/assets/admin.js` and
   `/assets/admin.css`, with absolute URLs in the page); the configuration injected as
@@ -165,6 +163,8 @@ version 2 were never published to PyPI and are part of this release.
   not shown (`detail` instead of `error`), and tenant members are not listed.
 - When the panel is mounted under a prefix protected by `CsrfMiddleware`, sign-out and
   the panel's changes are rejected with `403`: `admin.js` does not send `X-CSRF-Token`.
+
+---
 
 ## [1.1.0] - 2026-05-06
 
