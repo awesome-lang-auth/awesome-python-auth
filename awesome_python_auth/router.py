@@ -185,6 +185,188 @@ def _read_cookie(request: Request, names: tuple[str, ...]) -> str | None:
     return None
 
 
+def _auth_cookie_names(
+    cfg: Any,
+) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:
+    """Return the access/refresh cookie names written and accepted for *cfg*.
+
+    Returns ``(access_cookie_name, refresh_cookie_name, access_cookie_names,
+    refresh_cookie_names)``: the first two are the names written on sign-in,
+    the tuples every name read back and cleared on sign-out.
+    """
+    cookie_prefix = cfg.cookie_prefix
+    access_cookie_name = _cookie_name_with_prefix(_BASE_ACCESS_TOKEN_COOKIE, cookie_prefix)
+    refresh_cookie_name = _cookie_name_with_prefix(_BASE_REFRESH_TOKEN_COOKIE, cookie_prefix)
+    access_cookie_names = (
+        access_cookie_name,
+        _BASE_ACCESS_TOKEN_COOKIE,
+        "__Host-access-token",
+        "__Secure-access-token",
+    )
+    refresh_cookie_names = (
+        refresh_cookie_name,
+        _BASE_REFRESH_TOKEN_COOKIE,
+        "__Host-refresh-token",
+        "__Secure-refresh-token",
+    )
+    return access_cookie_name, refresh_cookie_name, access_cookie_names, refresh_cookie_names
+
+
+def _idp_signing_key(cfg: Any) -> tuple[Any, str | None]:
+    """Return ``(id_provider_config, private_key)`` when IdP mode is active.
+
+    Returns ``(None, None)`` otherwise.  The keypair is resolved through
+    :func:`~awesome_python_auth.idp.resolve_idp_keypair`, which stores an
+    auto-generated key back into the config, so repeated calls agree.
+    """
+    idp_cfg = getattr(cfg, "id_provider", None)
+    active = idp_cfg is not None and (
+        getattr(idp_cfg, "enabled", False) or getattr(idp_cfg, "private_key", None)
+    )
+    if not active:
+        return None, None
+    from .idp import resolve_idp_keypair
+    private_key, _ = resolve_idp_keypair(idp_cfg)
+    return idp_cfg, private_key
+
+
+async def _issue_tokens_enriched(
+    cfg: Any, user: StoredUser, session_handle: str
+) -> tuple[str, str]:
+    """Mint an access/refresh token pair for *user*, as the password login does.
+
+    Roles and permissions are enriched from ``cfg.roles_permissions_store``
+    when configured; tokens are RS256 in IdP mode, HS256 otherwise.
+    """
+    auth_user = user.to_auth_user()
+    rbac = cfg.roles_permissions_store
+    if rbac is not None:
+        roles = await rbac.get_roles_for_user(user.id, user.tenant_id)
+        perms = await rbac.get_permissions_for_user(user.id, user.tenant_id)
+        # Merge store roles with any roles already on the user record
+        merged_roles = list(dict.fromkeys((auth_user.roles or []) + roles))
+        merged_perms = list(dict.fromkeys((auth_user.permissions or []) + perms))
+        auth_user = auth_user.model_copy(update={"roles": merged_roles or None, "permissions": merged_perms or None})
+    payload = {**auth_user.to_jwt_payload(), "sessionHandle": session_handle}
+    idp_cfg, idp_private_key = _idp_signing_key(cfg)
+    if idp_cfg is not None and idp_private_key:
+        from .jwt_utils import create_idp_access_token, create_idp_refresh_token
+        access = create_idp_access_token(
+            payload, idp_private_key,
+            expires_in_seconds=idp_cfg.token_expiry,
+            issuer=getattr(idp_cfg, "issuer", None),
+        )
+        refresh = create_idp_refresh_token(
+            payload, idp_private_key,
+            expires_in_seconds=idp_cfg.refresh_token_expiry,
+            issuer=getattr(idp_cfg, "issuer", None),
+        )
+        return access, refresh
+    secret = cfg.access_token_secret
+    access = create_access_token(payload, secret, cfg.access_token_expires_in)
+    refresh = create_refresh_token(user.id, session_handle, secret, cfg.refresh_token_expires_in)
+    return access, refresh
+
+
+async def _create_login_session(
+    cfg: Any, store: UserStore, user: StoredUser, request: Request
+) -> tuple[str, str, StoredSession]:
+    """Create and persist a session for *user*; return its tokens and the session."""
+    session = StoredSession(
+        user_id=user.id,
+        refresh_token_hash="",  # filled below
+        user_agent=request.headers.get("user-agent"),
+        ip_address=request.client.host if request.client else None,
+    )
+    access_token, refresh_token = await _issue_tokens_enriched(cfg, user, session.handle)
+    session.refresh_token_hash = _hash_token(refresh_token)
+    await store.create_session(session)
+    return access_token, refresh_token, session
+
+
+async def _authenticate_password(
+    store: UserStore, email: str, password: str
+) -> StoredUser | None:
+    """Return the stored user when *password* matches, ``None`` otherwise."""
+    stored = await store.get_by_email(email)
+    if not stored or not verify_password(password, stored.hashed_password or ""):
+        return None
+    return stored
+
+
+def _write_session_cookies(
+    cfg: Any, response: Response, access_token: str, refresh_token: str
+) -> None:
+    """Write the access/refresh cookies exactly as the password login does."""
+    access_cookie_name, refresh_cookie_name, _, _ = _auth_cookie_names(cfg)
+    _set_auth_cookies(
+        response,
+        access_token,
+        refresh_token,
+        secure=cfg.cookie_secure,
+        same_site=cfg.cookie_same_site,
+        access_expires=cfg.access_token_expires_in,
+        refresh_expires=cfg.refresh_token_expires_in,
+        domain=cfg.cookie_domain,
+        access_cookie_name=access_cookie_name,
+        refresh_cookie_name=refresh_cookie_name,
+    )
+
+
+async def _end_request_session(
+    cfg: Any, store: UserStore, request: Request, response: Response
+) -> tuple[str | None, str | None]:
+    """Revoke the session carried by *request* and clear the auth cookies.
+
+    This is the body of ``POST <api_prefix>/logout``.  Returns
+    ``(user_id, session_handle)`` as far as they could be read from the
+    refresh cookie, the access cookie or the ``Authorization`` header.
+    """
+    secret = cfg.access_token_secret
+    _, _, access_cookie_names, refresh_cookie_names = _auth_cookie_names(cfg)
+    user_id: str | None = None
+    handle: str | None = None
+    refresh_cookie = _read_cookie(request, refresh_cookie_names)
+    if refresh_cookie:
+        try:
+            payload = decode_token(refresh_cookie, secret)
+            handle = payload.get("sessionHandle")
+            user_id = payload.get("sub")
+            if handle:
+                await store.delete_session(handle)
+        except Exception:
+            pass
+    if not user_id:
+        access_cookie = _read_cookie(request, access_cookie_names)
+        if access_cookie:
+            try:
+                p = decode_token(access_cookie, secret)
+                user_id = p.get("sub")
+                if not handle:
+                    handle = p.get("sessionHandle")
+            except Exception:
+                pass
+    if not user_id:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            try:
+                p = decode_token(token, secret)
+                user_id = p.get("sub")
+                if not handle:
+                    handle = p.get("sessionHandle")
+            except Exception:
+                pass
+    _clear_auth_cookies(
+        response,
+        secure=cfg.cookie_secure,
+        domain=cfg.cookie_domain,
+        access_cookie_names=access_cookie_names,
+        refresh_cookie_names=refresh_cookie_names,
+    )
+    return user_id, handle
+
+
 async def _resolve_hook_result(hook: Any, *args: Any) -> Any:
     value = hook(*args)
     if hasattr(value, "__await__"):
@@ -334,21 +516,12 @@ class AuthConfigurator:
         domain = cfg.cookie_domain
         access_exp = cfg.access_token_expires_in
         refresh_exp = cfg.refresh_token_expires_in
-        cookie_prefix = cfg.cookie_prefix
-        access_cookie_name = _cookie_name_with_prefix(_BASE_ACCESS_TOKEN_COOKIE, cookie_prefix)
-        refresh_cookie_name = _cookie_name_with_prefix(_BASE_REFRESH_TOKEN_COOKIE, cookie_prefix)
-        access_cookie_names = (
+        (
             access_cookie_name,
-            _BASE_ACCESS_TOKEN_COOKIE,
-            "__Host-access-token",
-            "__Secure-access-token",
-        )
-        refresh_cookie_names = (
             refresh_cookie_name,
-            _BASE_REFRESH_TOKEN_COOKIE,
-            "__Host-refresh-token",
-            "__Secure-refresh-token",
-        )
+            access_cookie_names,
+            refresh_cookie_names,
+        ) = _auth_cookie_names(cfg)
         _register_cookie_names(access_cookie_names)
         session_check_on = (cfg.session_check_on or "none").lower().strip()
         if session_check_on not in {"allcalls", "refresh", "none"}:
@@ -397,46 +570,12 @@ class AuthConfigurator:
 
         async def _make_tokens_enriched(user: StoredUser, session_handle: str) -> tuple[str, str]:
             """Like _make_tokens but enriches roles/permissions from the RBAC store if configured."""
-            auth_user = user.to_auth_user()
-            rbac = cfg.roles_permissions_store
-            if rbac is not None:
-                roles = await rbac.get_roles_for_user(user.id, user.tenant_id)
-                perms = await rbac.get_permissions_for_user(user.id, user.tenant_id)
-                # Merge store roles with any roles already on the user record
-                merged_roles = list(dict.fromkeys((auth_user.roles or []) + roles))
-                merged_perms = list(dict.fromkeys((auth_user.permissions or []) + perms))
-                auth_user = auth_user.model_copy(update={"roles": merged_roles or None, "permissions": merged_perms or None})
-            if _idp_active and _idp_private_key:
-                from .jwt_utils import create_idp_access_token, create_idp_refresh_token
-                payload = _jwt_payload_with_session(auth_user, session_handle)
-                access = create_idp_access_token(
-                    payload, _idp_private_key,
-                    expires_in_seconds=_idp_cfg.token_expiry,
-                    issuer=getattr(_idp_cfg, "issuer", None),
-                )
-                refresh = create_idp_refresh_token(
-                    payload, _idp_private_key,
-                    expires_in_seconds=_idp_cfg.refresh_token_expiry,
-                    issuer=getattr(_idp_cfg, "issuer", None),
-                )
-                return access, refresh
-            access = create_access_token(_jwt_payload_with_session(auth_user, session_handle), secret, access_exp)
-            refresh = create_refresh_token(user.id, session_handle, secret, refresh_exp)
-            return access, refresh
+            return await _issue_tokens_enriched(cfg, user, session_handle)
 
         async def _create_session(
             user: StoredUser, request: Request
         ) -> tuple[str, str, StoredSession]:
-            session = StoredSession(
-                user_id=user.id,
-                refresh_token_hash="",  # filled below
-                user_agent=request.headers.get("user-agent"),
-                ip_address=request.client.host if request.client else None,
-            )
-            access_token, refresh_token = await _make_tokens_enriched(user, session.handle)
-            session.refresh_token_hash = _hash_token(refresh_token)
-            await store.create_session(session)
-            return access_token, refresh_token, session
+            return await _create_login_session(cfg, store, user, request)
 
         def _is_bearer(request: Request) -> bool:
             return request.headers.get("x-auth-strategy", "").lower() == "bearer"
@@ -457,18 +596,7 @@ class AuthConfigurator:
                     "refreshToken": refresh_token,
                     **auth_user.to_api_dict(),
                 }
-            _set_auth_cookies(
-                response,
-                access_token,
-                refresh_token,
-                secure=secure,
-                same_site=same_site,
-                access_expires=access_exp,
-                refresh_expires=refresh_exp,
-                domain=domain,
-                access_cookie_name=access_cookie_name,
-                refresh_cookie_name=refresh_cookie_name,
-            )
+            _write_session_cookies(cfg, response, access_token, refresh_token)
             return {"success": True, **auth_user.to_api_dict()}
 
         # ── /me ─────────────────────────────────────────────────────────────
@@ -485,8 +613,8 @@ class AuthConfigurator:
 
         @router.post("/login")
         async def login(body: LoginBody, request: Request, response: Response) -> dict:
-            stored = await store.get_by_email(body.email)
-            if not stored or not verify_password(body.password, stored.hashed_password or ""):
+            stored = await _authenticate_password(store, body.email, body.password)
+            if stored is None:
                 fail_data: dict[str, Any] = {"method": "password"}
                 email_clean = _event_email(body.email)
                 if email_clean:
@@ -564,46 +692,7 @@ class AuthConfigurator:
 
         @router.post("/logout")
         async def logout(request: Request, response: Response) -> dict:
-            user_id: str | None = None
-            handle: str | None = None
-            refresh_cookie = _read_cookie(request, refresh_cookie_names)
-            if refresh_cookie:
-                try:
-                    payload = decode_token(refresh_cookie, secret)
-                    handle = payload.get("sessionHandle")
-                    user_id = payload.get("sub")
-                    if handle:
-                        await store.delete_session(handle)
-                except Exception:
-                    pass
-            if not user_id:
-                access_cookie = _read_cookie(request, access_cookie_names)
-                if access_cookie:
-                    try:
-                        p = decode_token(access_cookie, secret)
-                        user_id = p.get("sub")
-                        if not handle:
-                            handle = p.get("sessionHandle")
-                    except Exception:
-                        pass
-            if not user_id:
-                auth_header = request.headers.get("authorization", "")
-                if auth_header.lower().startswith("bearer "):
-                    token = auth_header[7:].strip()
-                    try:
-                        p = decode_token(token, secret)
-                        user_id = p.get("sub")
-                        if not handle:
-                            handle = p.get("sessionHandle")
-                    except Exception:
-                        pass
-            _clear_auth_cookies(
-                response,
-                secure=secure,
-                domain=domain,
-                access_cookie_names=access_cookie_names,
-                refresh_cookie_names=refresh_cookie_names,
-            )
+            user_id, handle = await _end_request_session(cfg, store, request, response)
             _emit(
                 AuthEventNames.AUTH_LOGOUT,
                 {
