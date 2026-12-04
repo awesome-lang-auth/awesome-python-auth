@@ -218,7 +218,7 @@ class TestRouterOnly:
         ids=["missing", "empty", "string", "list"],
     )
     def test_settings_store_without_a_document_falls_back_to_config_ui_config(self, stored):
-        # As in 1.x, an empty stored document does not replace AuthConfig.ui_config;
+        # As in 1.1.0, an empty stored document does not replace AuthConfig.ui_config;
         # neither does a value that is not a dict.
         config = _config(ui_config={"ui": {"siteName": "From config"}})
         store = _DictSettingsStore({} if stored is None else {"ui_config": stored})
@@ -443,7 +443,7 @@ class TestWithPages:
 
     @pytest.mark.parametrize("order", ORDERS)
     def test_hand_mounted_build_ui_router(self, order):
-        # 1.x style: app.mount("/auth/ui", build_ui_router(...)) next to the router.
+        # 1.1.0 style: app.mount("/auth/ui", build_ui_router(...)) next to the router.
         # ui_config headless makes the router's answer differ from the mount's.
         config = _config(ui_config={"headless": True})
         client = _with_ui(
@@ -454,7 +454,7 @@ class TestWithPages:
         assert client.get("/auth/ui/config").json()["headless"] is False
 
     def test_ui_mounted_under_another_path_leaves_the_router_alone(self):
-        # 1.x docstring layout: API under /api/auth, UI by hand at /auth/ui.
+        # 1.1.0 docstring layout: API under /api/auth, UI by hand at /auth/ui.
         config = _config("/api/auth", ui_config={"headless": True})
         app = FastAPI()
         app.include_router(_router(config))

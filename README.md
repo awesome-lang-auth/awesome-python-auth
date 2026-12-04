@@ -79,10 +79,10 @@ Point Angular/Flutter clients at `http://your-server/auth` — no other changes 
 
 ---
 
-## Migrating from 1.x: the default prefix is now `/auth`
+## Migrating from 1.1.0 and earlier: the default prefix is now `/auth`
 
-Since 2.0.0 the auth API is served under `/auth` by default, like every other
-awesome-lang-auth backend (1.x used `/api/auth`). To keep the 1.x routes, set the
+Since 1.12.0 the auth API is served under `/auth` by default, like every other
+awesome-lang-auth backend (1.1.0 and earlier used `/api/auth`). To keep the old routes, set the
 prefix explicitly, on the config and on the CSRF middleware:
 
 ```python
@@ -192,7 +192,7 @@ async def admin_only(user: AuthUser = Depends(require_roles(["admin"]))):
 
 ## API Endpoints
 
-All endpoints are mounted under `api_prefix` (default: `/auth`; it was `/api/auth` in 1.x).
+All endpoints are mounted under `api_prefix` (default: `/auth`; it was `/api/auth` up to 1.1.0).
 
 ### Session
 | Method | Path | Description |

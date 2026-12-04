@@ -88,7 +88,7 @@ class TestDefaults:
         assert ui_mount_path("/auth/") == "/auth/ui"
 
     def test_build_ui_router_falls_back_to_the_default_prefix(self):
-        # A config object without api_prefix gets the default, not the 1.x /api/auth.
+        # A config object without api_prefix gets the default, not the pre-1.12 /api/auth.
         ui = build_ui_router(config=SimpleNamespace())
         assert TestClient(ui).get("/config").json()["apiPrefix"] == "/auth"
 
@@ -202,7 +202,7 @@ class TestCsrfPrefix:
 
     @pytest.mark.parametrize("prefix", ["", "/"])
     def test_empty_prefix_covers_every_path(self, prefix):
-        # As in 1.x: an empty (or root) prefix enforces CSRF on every route.
+        # As in 1.1.0: an empty (or root) prefix enforces CSRF on every route.
         client = self._client(api_prefix=prefix)
         assert client.post("/authors").status_code == 403
         assert client.post("/auth/profile").status_code == 403

@@ -5,56 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.1] - 2026-12-04
+## [1.12.0] - 2026-12-04
 
-2.0.0 was never uploaded to PyPI: this is the first 2.x release available there. When
-upgrading from 1.1.0, read the **BREAKING CHANGES** of 2.0.0 below first.
-
-### Added
-
-- `build_admin_router(base_url=...)`: optional public path of the admin router, for
-  deployments where a reverse proxy rewrites the path. It becomes `base` in the
-  configuration injected into the panel and the prefix of its asset URLs. Defaults to the
-  path the panel was requested at (#21).
-- `POST <admin_prefix>/login` and `POST <admin_prefix>/logout`, the session sign-in and
-  sign-out the admin panel calls. They go through the same code path as
-  `POST <api_prefix>/login` and `/logout`: same session, same cookies. The access policy
-  is applied before any session exists, so a non-admin gets `403` and no cookie; accounts
-  with two-factor authentication enabled are refused, because the panel has no second
-  step (sign in through the application, then open the panel) (#21).
-
-### Changed
-
-- The admin panel page is rendered by the server and is never answered with `401`/`403`:
-  without a session that passes the access policy it is served with the sign-in form
-  (#21).
-- Panel tabs are shown only when every endpoint they call exists in this router:
-  Sessions, Roles & Permissions, Tenants and linked accounts, each with its store. The
-  Control, API Keys, Webhooks, metadata, 2FA-policy, templates and upload tabs stay
-  hidden; their REST endpoints, where present, are unchanged (#21).
-
-### Fixed
-
-- The admin panel was unusable (#20, #21): `admin.js` and `admin.css` were referenced by
-  the page but never served (now `GET <admin_prefix>/assets/admin.js` and
-  `/assets/admin.css`, with absolute URLs in the page); the configuration injected as
-  `window.__ADMIN_CONFIG__` did not carry the keys `admin.js` reads; and the sign-in
-  endpoints the panel posts to did not exist.
-- A fresh install failed on every request with `TypeError: get_logger() takes 1
-  positional argument...`: recent FastAPI releases call `opentelemetry-api` with the
-  pre-1.46 signature. `opentelemetry-api` is capped below 1.46 until FastAPI supports it
-  (#21).
-
-### Known issues
-
-- Still open from #20: the panel has no way to create a user.
-- In the panel, a successful delete is reported as an error (the `DELETE` endpoints
-  answer `204` with no body, which `admin.js` does not expect), API error messages are
-  not shown (`detail` instead of `error`), and tenant members are not listed.
-- When the panel is mounted under a prefix protected by `CsrfMiddleware`, sign-out and
-  the panel's changes are rejected with `403`: `admin.js` does not send `X-CSRF-Token`.
-
-## [2.0.0] - 2026-10-08
+Version numbers are now kept in step with the rest of the awesome-lang-auth family
+(awesome-node-auth, the reference implementation, is at 1.12), so this release follows
+1.1.0 directly and, although it is a minor version, it carries **breaking changes**:
+read the section below before upgrading. The entries once listed in this file under
+version 2 were never published to PyPI and are part of this release.
 
 ### BREAKING CHANGES
 
@@ -62,7 +19,7 @@ upgrading from 1.1.0, read the **BREAKING CHANGES** of 2.0.0 below first.
   awesome-lang-auth backend (#17). `AuthConfig.api_prefix` and
   `CsrfMiddleware(api_prefix=...)` both default to `/auth`; the new constant
   `DEFAULT_API_PREFIX` holds it. Routes, payloads and cookies are otherwise unchanged.
-  To keep the 1.x routes, set the prefix explicitly on both:
+  To keep the routes of 1.1.0 and earlier, set the prefix explicitly on both:
 
   ```python
   config = AuthConfig(api_prefix="/api/auth", access_token_secret="...")
@@ -129,6 +86,16 @@ upgrading from 1.1.0, read the **BREAKING CHANGES** of 2.0.0 below first.
   start receiving these events on that bus.
 - New event name `AuthEventNames.USER_EMAIL_CHANGED` (`identity.user.email.changed`),
   published on email change (#13).
+- `build_admin_router(base_url=...)`: optional public path of the admin router, for
+  deployments where a reverse proxy rewrites the path. It becomes `base` in the
+  configuration injected into the panel and the prefix of its asset URLs. Defaults to the
+  path the panel was requested at (#21).
+- `POST <admin_prefix>/login` and `POST <admin_prefix>/logout`, the session sign-in and
+  sign-out the admin panel calls. They go through the same code path as
+  `POST <api_prefix>/login` and `/logout`: same session, same cookies. The access policy
+  is applied before any session exists, so a non-admin gets `403` and no cookie; accounts
+  with two-factor authentication enabled are refused, because the panel has no second
+  step (sign in through the application, then open the panel) (#21).
 
 ### Changed
 
@@ -154,6 +121,13 @@ upgrading from 1.1.0, read the **BREAKING CHANGES** of 2.0.0 below first.
 - Admin `POST /api/users/{user_id}/roles` now passes an optional `tenantId` from the
   request body to `RolesPermissionsStore.add_role_to_user(..., tenant_id=...)`; it was
   ignored before (#13).
+- The admin panel page is rendered by the server and is never answered with `401`/`403`:
+  without a session that passes the access policy it is served with the sign-in form
+  (#21).
+- Panel tabs are shown only when every endpoint they call exists in this router:
+  Sessions, Roles & Permissions, Tenants and linked accounts, each with its store. The
+  Control, API Keys, Webhooks, metadata, 2FA-policy, templates and upload tabs stay
+  hidden; their REST endpoints, where present, are unchanged (#21).
 
 ### Fixed
 
@@ -171,6 +145,24 @@ upgrading from 1.1.0, read the **BREAKING CHANGES** of 2.0.0 below first.
 - `POST /change-email/confirm` in cookie mode no longer fails with a server error when it
   re-issues the auth cookies (#13).
 - Test-only: the router tests pass with pytest-asyncio 1.4.0 (#12).
+- The admin panel was unusable (#20, #21): `admin.js` and `admin.css` were referenced by
+  the page but never served (now `GET <admin_prefix>/assets/admin.js` and
+  `/assets/admin.css`, with absolute URLs in the page); the configuration injected as
+  `window.__ADMIN_CONFIG__` did not carry the keys `admin.js` reads; and the sign-in
+  endpoints the panel posts to did not exist.
+- A fresh install failed on every request with `TypeError: get_logger() takes 1
+  positional argument...`: recent FastAPI releases call `opentelemetry-api` with the
+  pre-1.46 signature. `opentelemetry-api` is capped below 1.46 until FastAPI supports it
+  (#21).
+
+### Known issues
+
+- Still open from #20: the panel has no way to create a user.
+- In the panel, a successful delete is reported as an error (the `DELETE` endpoints
+  answer `204` with no body, which `admin.js` does not expect), API error messages are
+  not shown (`detail` instead of `error`), and tenant members are not listed.
+- When the panel is mounted under a prefix protected by `CsrfMiddleware`, sign-out and
+  the panel's changes are rejected with `403`: `admin.js` does not send `X-CSRF-Token`.
 
 ---
 
