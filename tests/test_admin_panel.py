@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
+
+import awesome_python_auth
 from httpx import ASGITransport, AsyncClient
 
 from awesome_python_auth import (
@@ -32,7 +34,8 @@ from awesome_python_auth.models import InMemorySettingsStore, StoredUser
 from awesome_python_auth.password_utils import hash_password
 
 PREFIX = "/auth/admin"
-ASSETS = Path(__file__).resolve().parent.parent / "awesome_python_auth" / "ui_assets"
+# The installed package's assets, so the tests also hold against a wheel install.
+ASSETS = Path(awesome_python_auth.__file__).resolve().parent / "ui_assets"
 SECRET = "a-very-long-secret-that-is-at-least-32-chars!"
 ADMIN_EMAIL = "admin@example.com"
 USER_EMAIL = "user@example.com"
@@ -332,6 +335,22 @@ class TestAdminSessionLogin:
         assert isinstance(r.json().get("error"), str)
         assert r2.status_code == 400
         assert isinstance(r2.json().get("error"), str)
+
+    @pytest.mark.asyncio
+    async def test_non_json_body_is_refused_like_main_login(self):
+        # A cross-site form can post a JSON-looking body as text/plain without
+        # a CORS preflight; the main login refuses it, so must the panel.
+        app, user_store, _ = _make_app()
+        await _create_user(user_store, ADMIN_EMAIL, is_admin=True)
+        body = json.dumps({"email": ADMIN_EMAIL, "password": PASSWORD}).encode()
+        async with _client(app) as client:
+            main = await client.post("/auth/login", content=body, headers={"content-type": "text/plain"})
+            r = await client.post(f"{PREFIX}/login", content=body, headers={"content-type": "text/plain"})
+        assert main.status_code >= 400
+        assert r.status_code == 400
+        assert isinstance(r.json().get("error"), str)
+        assert "access-token" not in r.cookies
+        assert await user_store.count_active_sessions() == 0
 
     @pytest.mark.asyncio
     async def test_non_admin_login_returns_403_without_session(self):

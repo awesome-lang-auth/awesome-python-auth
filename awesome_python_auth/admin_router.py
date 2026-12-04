@@ -129,6 +129,19 @@ async def _check_admin(
     raise HTTPException(status_code=403, detail="Unknown access policy")
 
 
+def _is_json_content_type(value: str | None) -> bool:
+    """Return True when FastAPI would parse a body with this Content-Type as JSON.
+
+    Mirrors FastAPI's request-body rule: a missing header, ``application/json``
+    or any ``application/*+json`` subtype.
+    """
+    if not value:
+        return True
+    media_type = value.split(";", 1)[0].strip().lower()
+    maintype, _, subtype = media_type.partition("/")
+    return maintype == "application" and (subtype == "json" or subtype.endswith("+json"))
+
+
 # ---------------------------------------------------------------------------
 # Panel HTML
 # ---------------------------------------------------------------------------
@@ -366,10 +379,15 @@ def build_admin_router(
 
     @router.post("/login", include_in_schema=False)
     async def admin_login(request: Request) -> JSONResponse:
-        try:
-            body = await request.json()
-        except Exception:
-            body = None
+        # Parse the body only when it is declared as JSON, as FastAPI does for
+        # POST <api_prefix>/login: a cross-site form can send a JSON-looking
+        # body as text/plain without a CORS preflight (login CSRF).
+        body: Any = None
+        if _is_json_content_type(request.headers.get("content-type")):
+            try:
+                body = await request.json()
+            except Exception:
+                body = None
         if not isinstance(body, dict):
             return _error(400, "Invalid request body")
         email = body.get("email")
