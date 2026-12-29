@@ -37,6 +37,7 @@ from typing import Any
 
 from pydantic import AnyUrl
 
+from .events import AuthEventNames
 from .oauth2_server import OAuth2Client, OAuth2ServerService, _sha256_hex
 
 
@@ -143,14 +144,29 @@ class AwesomeAuthMcpOAuthProvider:
 
     async def load_refresh_token(self, client: Any, refresh_token: str) -> Any | None:
         _, _, RefreshToken, _, _ = _require_mcp_sdk()
-        rec = await self.service.store.get_token(_sha256_hex(refresh_token))
+        rec = await self.service.store.get_token(_sha256_hex(refresh_token), include_revoked=True)
         if rec is None or rec.token_type != "refresh" or rec.client_id != client.client_id:
+            return None
+        if rec.revoked:
+            # OAuth 2.1 replay protection: revoke the entire token family immediately
+            # because the MCP SDK rejects refresh when load_refresh_token returns None.
+            await self.service.store.revoke_token_family(rec.family_id)
+            self.service._emit(
+                AuthEventNames.OAUTH2_TOKEN_REVOKED,
+                {
+                    "clientId": rec.client_id,
+                    "userId": rec.user_id,
+                    "familyId": rec.family_id,
+                    "reason": "refresh_token_reuse",
+                },
+            )
             return None
         return RefreshToken(
             token=refresh_token,
             client_id=rec.client_id,
             scopes=list(rec.scopes),
             expires_at=int(rec.expires_at),
+            resource=rec.resource,
             subject=rec.user_id,
         )
 
@@ -161,10 +177,16 @@ class AwesomeAuthMcpOAuthProvider:
         scopes: list[str],
     ) -> Any:
         _, _, _, _, OAuthToken = _require_mcp_sdk()
+        # The MCP SDK's ClientAuthenticator already authenticated confidential clients
+        # before calling exchange_refresh_token(). Pass client_secret if the consumer
+        # populated it on `client`, otherwise avoid re-checking against a missing secret.
+        client_secret = getattr(client, "client_secret", None)
         pair = await self.service.exchange_refresh_token(
             refresh_token=refresh_token.token,
             client_id=client.client_id,
+            client_secret=client_secret,
             scope=" ".join(scopes) if scopes else None,
+            skip_client_auth=(client_secret is None),
         )
         return OAuthToken(**pair)
 
@@ -185,7 +207,11 @@ class AwesomeAuthMcpOAuthProvider:
     async def revoke_token(self, token: Any) -> None:
         raw = getattr(token, "token", None)
         if raw:
-            await self.service.revoke_token(raw, client_id=getattr(token, "client_id", None))
+            await self.service.revoke_token(
+                raw,
+                client_id=getattr(token, "client_id", None),
+                skip_client_auth=True,
+            )
 
 
 __all__ = ["AwesomeAuthMcpOAuthProvider"]
