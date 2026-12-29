@@ -39,7 +39,9 @@
     <script>
         document.addEventListener('DOMContentLoaded', async () => {
             await AuthService.init();
-            if (AuthService.user) { window.location.href = '/'; return; }
+            const rawNext = new URLSearchParams(window.location.search).get('next') || '';
+            const safeNext = (rawNext.startsWith('/') && !rawNext.startsWith('//')) ? rawNext : '/';
+            if (AuthService.user) { window.location.href = safeNext; return; }
             if (AuthService.config.features?.google || AuthService.config.features?.github) {
                 document.getElementById('social-section').classList.remove('hidden');
                 if (AuthService.config.features.google) document.querySelector('[data-feature="google"]')?.classList.remove('hidden');
@@ -58,7 +60,7 @@
                 try {
                     const result = await AuthService.apiCall('/login', 'POST', { email: form.email.value, password: form.password.value });
                     if (result.requiresTwoFactor) { window.location.href = `2fa?token=${result.tempToken}`; }
-                    else if (result.success) { window.location.href = '/'; }
+                    else if (result.success) { window.location.href = safeNext; }
                     else { alert.textContent = result.error || 'Login failed'; alert.classList.remove('hidden'); }
                 } catch { alert.textContent = 'An unexpected error occurred'; alert.classList.remove('hidden'); }
                 finally { submitBtn.disabled = false; submitBtn.textContent = 'Login'; }

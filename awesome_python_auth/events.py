@@ -104,6 +104,13 @@ class AuthEventNames:
     PERMISSION_GRANTED = "identity.permission.granted"
     PERMISSION_REVOKED = "identity.permission.revoked"
 
+    # ---- OAuth 2.1 Authorization Server --------------------------------------
+    OAUTH2_CLIENT_REGISTERED = "identity.oauth2.client.registered"
+    OAUTH2_AUTHORIZATION_APPROVED = "identity.oauth2.authorization.approved"
+    OAUTH2_AUTHORIZATION_DENIED = "identity.oauth2.authorization.denied"
+    OAUTH2_TOKEN_ISSUED = "identity.oauth2.token.issued"
+    OAUTH2_TOKEN_REVOKED = "identity.oauth2.token.revoked"
+
 
 # ---------------------------------------------------------------------------
 # AuthEventBus
