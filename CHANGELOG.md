@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0] - 2026-12-29
+
+### Added
+
+- **OAuth 2.1 Authorization Server** (`awesome_python_auth/oauth2_server.py`, #24):
+  - `OAuth2ServerConfig`, Pydantic models (`OAuth2Client`, `OAuth2PendingAuth`, `OAuth2AuthCode`, `OAuth2TokenRecord`) with camelCase `to_api_dict()` helpers.
+  - Abstract `OAuth2ServerStore` interface plus `InMemoryOAuth2ServerStore` and stdlib `SqliteOAuth2ServerStore` (WAL mode, zero extra dependencies).
+  - Discovery endpoints: RFC 8414 (`/.well-known/oauth-authorization-server`) and RFC 9728 (`/.well-known/oauth-protected-resource` & `/{resource_path}`).
+  - RFC 7591 Dynamic Client Registration (`POST {oauth_prefix}/register`), Authorization Code + PKCE `S256` (`plain` disabled by default), refresh token rotation with reuse/replay detection (revokes token family), RFC 7009 token revocation, and RFC 7662 token introspection.
+  - Opaque SHA-256 hashed tokens by default, or RS256 JWT access tokens when paired with `IdProviderConfig`.
+  - `build_oauth2_server_router`, `mount_oauth2_server`, and `require_oauth2_scopes` (emits MCP-compatible `WWW-Authenticate: Bearer resource_metadata=...` on `401`).
+- **Optional MCP / `FastMCP` adapter** (`awesome_python_auth/mcp_oauth_adapter.py`, #24): `AwesomeAuthMcpOAuthProvider` with lazy `mcp` import.
+- **Consent UI & Auth integration** (#24): bundled `ui_assets/oauth-consent.html` + `ui-i18n-keys.json` keys, safe same-origin `?next=` redirect in `ui_assets/login.html`, `AuthEventNames.OAUTH2_*` events, and optional `AuthConfig.oauth2_server`.
+
 ## [1.12.0] - 2026-12-04
 
 Version numbers are now kept in step with the rest of the awesome-lang-auth family
