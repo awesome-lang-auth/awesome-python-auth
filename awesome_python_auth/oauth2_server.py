@@ -1350,6 +1350,7 @@ class OAuth2ServerService:
         scope: str | None = None,
         resource: str | None = None,
         base_url: str = "",
+        skip_client_auth: bool = False,
     ) -> dict[str, Any]:
         if not refresh_token:
             raise OAuth2ProtocolError("invalid_request", "refresh_token is required.")
@@ -1360,7 +1361,8 @@ class OAuth2ServerService:
                 "Unknown client_id.",
                 status_code=status.HTTP_401_UNAUTHORIZED,
             )
-        self._verify_client_auth(client, client_secret)
+        if not skip_client_auth:
+            self._verify_client_auth(client, client_secret)
 
         token_hash = _sha256_hex(refresh_token)
         rec = await self.store.get_token(token_hash, include_revoked=True)
@@ -1418,8 +1420,9 @@ class OAuth2ServerService:
         *,
         client_id: str | None = None,
         client_secret: str | None = None,
+        skip_client_auth: bool = False,
     ) -> None:
-        if client_id:
+        if client_id and not skip_client_auth:
             client = await self.store.get_client(client_id)
             if client is not None and client.client_secret_hash:
                 self._verify_client_auth(client, client_secret)

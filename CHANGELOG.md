@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.1] - 2026-12-29
+
+### Fixed
+
+- **MCP OAuth confidential client refresh & revocation** (`awesome_python_auth/mcp_oauth_adapter.py`, `awesome_python_auth/oauth2_server.py`):
+  - Fixed `500 Internal Server Error` (`client_secret is required for this client.`) when confidential MCP clients (`client_secret_post` / `client_secret_basic`, such as Google Gemini) call `/token` with `grant_type=refresh_token` or `/revoke`. `AwesomeAuthMcpOAuthProvider.exchange_refresh_token()` now forwards `client.client_secret` when present and skips redundant re-validation when the MCP SDK's `ClientAuthenticator` has already authenticated the request; `revoke_token()` likewise relies on the MCP SDK's client auth check.
+  - Added `skip_client_auth: bool = False` option to `OAuth2ServerService.exchange_refresh_token()` and `OAuth2ServerService.revoke_token()`.
+  - `AwesomeAuthMcpOAuthProvider.load_refresh_token()` now detects revoked refresh-token replay (`include_revoked=True`), revokes the entire token family immediately, emits `OAUTH2_TOKEN_REVOKED`, and preserves `resource` on returned `RefreshToken`.
+
 ## [1.13.0] - 2026-12-29
 
 ### Added

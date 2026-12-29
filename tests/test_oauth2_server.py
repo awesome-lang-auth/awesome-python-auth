@@ -639,3 +639,103 @@ class TestMcpOAuthAdapter:
 
         await adapter.revoke_token(_Obj(token=rotated.access_token, client_id="mcp-cli-1"))
         assert await adapter.load_access_token(rotated.access_token) is None
+
+    @pytest.mark.asyncio
+    async def test_mcp_oauth_adapter_confidential_client_refresh_revoke_and_replay(self, monkeypatch):
+        """Regression test for Google Gemini / client_secret_post confidential MCP clients."""
+        import sys
+        import types
+        from awesome_python_auth.mcp_oauth_adapter import AwesomeAuthMcpOAuthProvider
+        from awesome_python_auth.models import AuthUser
+        from awesome_python_auth.oauth2_server import OAuth2ProtocolError
+
+        class _Obj:
+            def __init__(self, **kw):
+                self.__dict__.update(kw)
+
+        mod_provider = types.ModuleType("mcp.server.auth.provider")
+        mod_provider.AccessToken = _Obj
+        mod_provider.AuthorizationCode = _Obj
+        mod_provider.RefreshToken = _Obj
+        mod_shared = types.ModuleType("mcp.shared.auth")
+        mod_shared.OAuthClientInformationFull = _Obj
+        mod_shared.OAuthToken = _Obj
+        monkeypatch.setitem(sys.modules, "mcp", types.ModuleType("mcp"))
+        monkeypatch.setitem(sys.modules, "mcp.server", types.ModuleType("mcp.server"))
+        monkeypatch.setitem(sys.modules, "mcp.server.auth", types.ModuleType("mcp.server.auth"))
+        monkeypatch.setitem(sys.modules, "mcp.server.auth.provider", mod_provider)
+        monkeypatch.setitem(sys.modules, "mcp.shared", types.ModuleType("mcp.shared"))
+        monkeypatch.setitem(sys.modules, "mcp.shared.auth", mod_shared)
+
+        bus = AuthEventBus()
+        revoked_events = []
+        bus.on_event(AuthEventNames.OAUTH2_TOKEN_REVOKED, lambda p: revoked_events.append(p))
+
+        svc = OAuth2ServerService(
+            OAuth2ServerConfig(enabled=True, issuer="https://mcp.example.com"),
+            InMemoryOAuth2ServerStore(),
+            event_bus=bus,
+        )
+        adapter = AwesomeAuthMcpOAuthProvider(svc)
+
+        conf_client = _Obj(
+            client_id="gemini-conf-1",
+            client_name="Google",
+            redirect_uris=["https://oauth-redirect.googleusercontent.com/r/app"],
+            grant_types=["authorization_code", "refresh_token"],
+            response_types=["code"],
+            token_endpoint_auth_method="client_secret_post",
+            client_secret="super-secret-value",
+            scope="mcp:tools",
+        )
+        await adapter.register_client(conf_client)
+
+        _, challenge = _make_pkce()
+        consent_url = await adapter.authorize(
+            conf_client,
+            _Obj(
+                redirect_uri="https://oauth-redirect.googleusercontent.com/r/app",
+                scopes=["mcp:tools"],
+                state="st1",
+                code_challenge=challenge,
+                resource="https://mcp.example.com/mcp",
+            ),
+        )
+        req_id = parse_qs(urlparse(consent_url).query)["request_id"][0]
+        redir = await svc.approve_authorization(req_id, AuthUser(sub="admin", email="admin@local"))
+        raw_code = parse_qs(urlparse(redir).query)["code"][0]
+        code_obj = await adapter.load_authorization_code(conf_client, raw_code)
+        tok1 = await adapter.exchange_authorization_code(conf_client, code_obj)
+
+        # Case A: adapter.get_client() omits client_secret (default store hashes it)
+        stripped_client = await adapter.get_client("gemini-conf-1")
+        assert stripped_client.token_endpoint_auth_method == "client_secret_post"
+        loaded_ref1 = await adapter.load_refresh_token(stripped_client, tok1.refresh_token)
+        assert loaded_ref1 is not None
+        assert loaded_ref1.resource == "https://mcp.example.com/mcp"
+        tok2 = await adapter.exchange_refresh_token(stripped_client, loaded_ref1, ["mcp:tools"])
+        assert tok2.access_token != tok1.access_token
+
+        # Case B: consumer supplies decrypted client_secret -> validated directly
+        loaded_ref2 = await adapter.load_refresh_token(conf_client, tok2.refresh_token)
+        tok3 = await adapter.exchange_refresh_token(conf_client, loaded_ref2, ["mcp:tools"])
+        assert tok3.access_token != tok2.access_token
+
+        # Case C: wrong client_secret supplied explicitly -> still rejected!
+        wrong_client = _Obj(
+            client_id="gemini-conf-1",
+            token_endpoint_auth_method="client_secret_post",
+            client_secret="WRONG",
+        )
+        loaded_ref3 = await adapter.load_refresh_token(wrong_client, tok3.refresh_token)
+        with pytest.raises(OAuth2ProtocolError):
+            await adapter.exchange_refresh_token(wrong_client, loaded_ref3, ["mcp:tools"])
+
+        # Case D: revoke_token works for confidential clients without raw secret on Token
+        await adapter.revoke_token(_Obj(token=tok3.access_token, client_id="gemini-conf-1"))
+        assert await adapter.load_access_token(tok3.access_token) is None
+
+        # Case E: replaying old rotated refresh token via load_refresh_token revokes the family
+        assert await adapter.load_refresh_token(stripped_client, tok1.refresh_token) is None
+        assert await adapter.load_refresh_token(stripped_client, tok3.refresh_token) is None
+        assert any(e.get("reason") == "refresh_token_reuse" for e in revoked_events)
