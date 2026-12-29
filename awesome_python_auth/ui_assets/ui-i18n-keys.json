@@ -74,5 +74,13 @@
     "site_name",
     "verify_email_loading",
     "verify_email_title"
+  ],
+  "oauth-consent": [
+    "oauth_consent_approve_button",
+    "oauth_consent_deny_button",
+    "oauth_consent_instruction",
+    "oauth_consent_loading",
+    "oauth_consent_title",
+    "site_name"
   ]
 }

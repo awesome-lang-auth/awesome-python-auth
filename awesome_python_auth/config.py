@@ -172,6 +172,10 @@ class AuthConfig:
     # Optional: provide a ResourceServerConfig to verify tokens via remote JWKS.
     resource_server: Any = None  # ResourceServerConfig | None
 
+    # ── OAuth 2.1 Authorization Server (MCP / third-party clients) ───────────
+    # Optional: provide an OAuth2ServerConfig to enable OAuth 2.1 + PKCE + DCR.
+    oauth2_server: Any = None  # OAuth2ServerConfig | None
+
     # ── Stateful session checks ────────────────────────────────────────────────
     # When using stateful sessions, choose where revocation checks happen:
     # - "allcalls": every authenticated request

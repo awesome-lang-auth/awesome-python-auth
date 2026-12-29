@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Authorize Application</title>
+    <link rel="stylesheet" href="base.css">
+    <style>
+        .scope-list {
+            list-style: none;
+            padding: 0;
+            margin: 0.75rem 0 1.25rem;
+            text-align: left;
+        }
+        .scope-item {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            padding: 0.45rem 0.6rem;
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            border-radius: 6px;
+            margin-bottom: 0.45rem;
+            font-size: 0.92rem;
+        }
+        .scope-item input { width: auto; margin: 0; }
+        .consent-meta {
+            font-size: 0.85rem;
+            opacity: 0.85;
+            word-break: break-all;
+            margin: 0.5rem 0 1rem;
+            text-align: left;
+        }
+        .consent-actions {
+            display: flex;
+            gap: 0.6rem;
+        }
+        .consent-actions button { flex: 1; }
+        .btn-secondary {
+            background: transparent;
+            border: 1px solid rgba(148, 163, 184, 0.45);
+            color: inherit;
+        }
+    </style>
+</head>
+<body>
+    <div class="auth-container">
+        <img src="" alt="Logo" class="logo hidden">
+        <h1 class="site-name" data-i18n="site_name">Awesome Auth</h1>
+        <h2 data-i18n="oauth_consent_title">Authorize Application</h2>
+        <div id="alert" class="alert alert-error hidden"></div>
+        <div id="loading" data-i18n="oauth_consent_loading">Loading authorization request...</div>
+        <div id="consent-box" class="hidden">
+            <p class="consent-meta">
+                <strong id="client-name"></strong>
+                <span data-i18n="oauth_consent_instruction">is requesting access to your account.</span>
+                <br>
+                <span id="redirect-uri"></span>
+                <br>
+                <span id="resource-uri"></span>
+            </p>
+            <ul id="scope-list" class="scope-list"></ul>
+            <div class="consent-actions">
+                <button type="button" id="deny-btn" class="btn-secondary" data-i18n="oauth_consent_deny_button">Deny</button>
+                <button type="button" id="approve-btn" data-i18n="oauth_consent_approve_button">Authorize</button>
+            </div>
+        </div>
+    </div>
+    <script src="auth.js?v=2"></script>
+    <script>
+        function getCookie(name) {
+            const m = document.cookie.match(new RegExp('(?:^|; )' + name.replace(/([.$?*|{}()[\]\\/+^])/g, '\\$1') + '=([^;]*)'));
+            return m ? decodeURIComponent(m[1]) : '';
+        }
+
+        function getOAuthPrefix() {
+            const params = new URLSearchParams(window.location.search);
+            const fromParam = params.get('oauth_prefix');
+            if (fromParam && fromParam.startsWith('/') && !fromParam.startsWith('//')) {
+                return fromParam.replace(/\/+$/, '');
+            }
+            return (window.__AUTH_CONFIG__ && window.__AUTH_CONFIG__.oauthPrefix) || '/oauth2';
+        }
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            await AuthService.init();
+            const alertBox = document.getElementById('alert');
+            const loading = document.getElementById('loading');
+            const consentBox = document.getElementById('consent-box');
+            const params = new URLSearchParams(window.location.search);
+            const requestId = params.get('request_id') || '';
+
+            if (!requestId) {
+                loading.classList.add('hidden');
+                alertBox.textContent = 'Missing request_id parameter.';
+                alertBox.classList.remove('hidden');
+                return;
+            }
+
+            if (!AuthService.user) {
+                const next = window.location.pathname + window.location.search;
+                window.location.href = 'login?next=' + encodeURIComponent(next);
+                return;
+            }
+
+            const oauthPrefix = getOAuthPrefix();
+            try {
+                const resp = await fetch(`${oauthPrefix}/consent/${encodeURIComponent(requestId)}`, {
+                    credentials: 'include',
+                    headers: { 'Accept': 'application/json' },
+                });
+                const data = await resp.json();
+                if (!resp.ok) {
+                    throw new Error(data.error_description || data.detail || 'Invalid or expired authorization request.');
+                }
+                document.getElementById('client-name').textContent = (data.client && (data.client.clientName || data.client.clientId)) || 'Application';
+                document.getElementById('redirect-uri').textContent = 'Redirect: ' + (data.redirectUri || '');
+                const resEl = document.getElementById('resource-uri');
+                resEl.textContent = data.resource ? ('Resource: ' + data.resource) : '';
+
+                const list = document.getElementById('scope-list');
+                list.innerHTML = '';
+                (data.scopes || []).forEach((scope) => {
+                    const li = document.createElement('li');
+                    li.className = 'scope-item';
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.checked = true;
+                    cb.value = scope;
+                    const label = document.createElement('span');
+                    label.textContent = scope;
+                    li.appendChild(cb);
+                    li.appendChild(label);
+                    list.appendChild(li);
+                });
+
+                loading.classList.add('hidden');
+                consentBox.classList.remove('hidden');
+            } catch (err) {
+                loading.classList.add('hidden');
+                alertBox.textContent = err.message || 'Unable to load authorization request.';
+                alertBox.classList.remove('hidden');
+                return;
+            }
+
+            async function submitDecision(decision) {
+                const approveBtn = document.getElementById('approve-btn');
+                const denyBtn = document.getElementById('deny-btn');
+                approveBtn.disabled = true;
+                denyBtn.disabled = true;
+                alertBox.classList.add('hidden');
+                const selectedScopes = Array.from(document.querySelectorAll('#scope-list input[type="checkbox"]:checked'))
+                    .map((el) => el.value);
+                try {
+                    const csrf = getCookie('__Host-csrf-token') || getCookie('__Secure-csrf-token') || getCookie('csrf-token');
+                    const headers = { 'Content-Type': 'application/json' };
+                    if (csrf) headers['X-CSRF-Token'] = csrf;
+                    const resp = await fetch(`${oauthPrefix}/consent/${encodeURIComponent(requestId)}`, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers,
+                        body: JSON.stringify({ decision, scopes: selectedScopes }),
+                    });
+                    const data = await resp.json();
+                    if (!resp.ok || !data.redirectUrl) {
+                        throw new Error(data.error_description || data.detail || 'Authorization request failed.');
+                    }
+                    window.location.href = data.redirectUrl;
+                } catch (err) {
+                    alertBox.textContent = err.message || 'Unexpected error.';
+                    alertBox.classList.remove('hidden');
+                    approveBtn.disabled = false;
+                    denyBtn.disabled = false;
+                }
+            }
+
+            document.getElementById('approve-btn').addEventListener('click', () => submitDecision('approve'));
+            document.getElementById('deny-btn').addEventListener('click', () => submitDecision('deny'));
+        });
+    </script>
+</body>
+</html>

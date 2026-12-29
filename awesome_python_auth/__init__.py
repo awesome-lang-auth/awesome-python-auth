@@ -62,6 +62,22 @@ from .idp import (
     JwksClient,
     JWK,
 )
+from .oauth2_server import (
+    OAuth2ServerConfig,
+    OAuth2Client,
+    OAuth2PendingAuth,
+    OAuth2AuthCode,
+    OAuth2TokenRecord,
+    OAuth2ProtocolError,
+    OAuth2ServerStore,
+    InMemoryOAuth2ServerStore,
+    SqliteOAuth2ServerStore,
+    OAuth2ServerService,
+    build_oauth2_server_router,
+    mount_oauth2_server,
+    require_oauth2_scopes,
+)
+from .mcp_oauth_adapter import AwesomeAuthMcpOAuthProvider
 
 __all__ = [
     # Core
@@ -147,4 +163,19 @@ __all__ = [
     "JwksService",
     "JwksClient",
     "JWK",
+    # OAuth 2.1 Authorization Server & optional MCP bridge
+    "OAuth2ServerConfig",
+    "OAuth2Client",
+    "OAuth2PendingAuth",
+    "OAuth2AuthCode",
+    "OAuth2TokenRecord",
+    "OAuth2ProtocolError",
+    "OAuth2ServerStore",
+    "InMemoryOAuth2ServerStore",
+    "SqliteOAuth2ServerStore",
+    "OAuth2ServerService",
+    "build_oauth2_server_router",
+    "mount_oauth2_server",
+    "require_oauth2_scopes",
+    "AwesomeAuthMcpOAuthProvider",
 ]

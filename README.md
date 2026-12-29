@@ -598,6 +598,86 @@ app.include_router(configurator.router())
 
 ---
 
+## OAuth 2.1 Authorization Server (MCP / AI Agents / Third-Party Clients)
+
+Turn any `awesome-python-auth` backend into a standards-compliant **OAuth 2.1 Authorization Server** ready for **Gemini, Claude, ChatGPT**, and third-party apps with zero extra runtime dependencies:
+
+- **RFC 8414** Authorization Server Metadata (`/.well-known/oauth-authorization-server`)
+- **RFC 9728** Protected Resource Metadata (`/.well-known/oauth-protected-resource` and `/{resource_path}`)
+- **RFC 7591** Dynamic Client Registration (`POST /oauth2/register`)
+- **Authorization Code + PKCE `S256`** (plain PKCE disabled by default)
+- **Refresh Token Rotation with Reuse Detection** (replay revokes the entire token family)
+- **RFC 7009** Token Revocation & **RFC 7662** Token Introspection
+- **Built-in SQLite store** (`SqliteOAuth2ServerStore`, stdlib `sqlite3`, WAL mode) + `InMemoryOAuth2ServerStore`
+- **Opaque SHA-256 tokens** (default) or **RS256 JWT access tokens** when paired with `IdProviderConfig`
+- **Optional `FastMCP` bridge** (`AwesomeAuthMcpOAuthProvider`, lazy-imported `mcp`)
+
+### Endpoint Contract (for porting to `awesome-node-auth`, Angular & Flutter)
+
+| Method | Path | Purpose | Auth |
+|---|---|---|---|
+| `GET` | `/.well-known/oauth-authorization-server` | RFC 8414 discovery metadata | Public |
+| `GET` | `/.well-known/oauth-protected-resource` | RFC 9728 metadata (supports `/{resource_path}`) | Public |
+| `POST` | `{oauth_prefix}/register` | RFC 7591 Dynamic Client Registration (`201`) | Public (toggleable) |
+| `GET` | `{oauth_prefix}/authorize` | Validates request + PKCE, redirects (`302`) to consent UI | Public |
+| `GET` | `{oauth_prefix}/consent/{request_id}` | Returns `{ requestId, client, redirectUri, scopes, resource, expiresAt }` | User session (`require_auth`) |
+| `POST` | `{oauth_prefix}/consent/{request_id}` | Body `{ "decision": "approve"\|"deny", "scopes": [...] }` → `{ "redirectUrl": "..." }` | User session (`require_auth`) |
+| `POST` | `{oauth_prefix}/token` | `authorization_code` & `refresh_token` (`form-urlencoded`, Basic or body client auth) | Client auth / PKCE |
+| `POST` | `{oauth_prefix}/revoke` | RFC 7009 token revocation (returns `200 {}`) | Optional client auth |
+| `POST` | `{oauth_prefix}/introspect` | RFC 7662 token introspection | Client auth or Bearer |
+
+### Quick Start (FastAPI)
+
+```python
+from fastapi import Depends, FastAPI
+from awesome_python_auth import (
+    AuthConfig,
+    AuthConfigurator,
+    CsrfMiddleware,
+    OAuth2ServerConfig,
+    OAuth2ServerService,
+    SqliteOAuth2ServerStore,
+    mount_oauth2_server,
+    mount_ui,
+    require_oauth2_scopes,
+)
+from awesome_python_auth.models import InMemoryUserStore
+
+app = FastAPI()
+config = AuthConfig(access_token_secret="change-me", cookie_secure=True)
+app.add_middleware(CsrfMiddleware, api_prefix="/auth")
+app.include_router(AuthConfigurator(config, InMemoryUserStore()).router())
+mount_ui(app, config)  # includes /auth/ui/oauth-consent
+
+oauth2_service = OAuth2ServerService(
+    OAuth2ServerConfig(
+        enabled=True,
+        issuer="https://auth.example.com",
+        resource_urls=["https://auth.example.com/mcp"],
+        supported_scopes=["openid", "profile", "email", "mcp:tools"],
+        default_scopes=["mcp:tools"],
+    ),
+    store=SqliteOAuth2ServerStore("./oauth2.db"),
+    api_prefix=config.api_prefix,
+)
+mount_oauth2_server(app, oauth2_service)
+
+@app.get("/mcp/health")
+async def mcp_health(token=Depends(require_oauth2_scopes(oauth2_service, ["mcp:tools"]))):
+    return {"ok": True, "sub": token.user_id, "scopes": token.scopes}
+```
+
+### Optional `FastMCP` Integration
+
+```python
+from awesome_python_auth import AwesomeAuthMcpOAuthProvider
+
+provider = AwesomeAuthMcpOAuthProvider(oauth2_service)
+# Pass `auth_server_provider=provider` into `FastMCP(...)`
+```
+
+---
+
 ## Complete Example
 
 ```python
