@@ -314,13 +314,19 @@ def _write_session_cookies(
 
 
 async def _end_request_session(
-    cfg: Any, store: UserStore, request: Request, response: Response
+    cfg: Any,
+    store: UserStore,
+    request: Request,
+    response: Response,
+    body_refresh_token: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Revoke the session carried by *request* and clear the auth cookies.
 
     This is the body of ``POST <api_prefix>/logout``.  Returns
     ``(user_id, session_handle)`` as far as they could be read from the
-    refresh cookie, the access cookie or the ``Authorization`` header.
+    refresh cookie, *body_refresh_token*, the access cookie or the
+    ``Authorization`` header, in this order.  Bad or expired credentials are
+    ignored.
     """
     secret = cfg.access_token_secret
     _, _, access_cookie_names, refresh_cookie_names = _auth_cookie_names(cfg)
@@ -336,27 +342,37 @@ async def _end_request_session(
                 await store.delete_session(handle)
         except Exception:
             pass
-    if not user_id:
-        access_cookie = _read_cookie(request, access_cookie_names)
-        if access_cookie:
-            try:
-                p = decode_token(access_cookie, secret)
-                user_id = p.get("sub")
-                if not handle:
-                    handle = p.get("sessionHandle")
-            except Exception:
-                pass
+    if body_refresh_token and not user_id:
+        # Only the session's current refresh token ends it: a rotated one is ignored.
+        try:
+            payload = decode_token(body_refresh_token, secret)
+            body_handle = payload.get("sessionHandle")
+            session = await store.get_session_by_handle(body_handle) if body_handle else None
+            if (
+                session
+                and session.user_id == payload.get("sub")
+                and session.refresh_token_hash == _hash_token(body_refresh_token)
+            ):
+                user_id, handle = session.user_id, body_handle
+                await store.delete_session(body_handle)
+        except Exception:
+            pass
     if not user_id:
         auth_header = request.headers.get("authorization", "")
-        if auth_header.lower().startswith("bearer "):
-            token = auth_header[7:].strip()
+        bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else None
+        for access_token in (_read_cookie(request, access_cookie_names), bearer):
+            if not access_token:
+                continue
             try:
-                p = decode_token(token, secret)
-                user_id = p.get("sub")
-                if not handle:
-                    handle = p.get("sessionHandle")
+                payload = decode_token(access_token, secret)
+                user_id = payload.get("sub")
+                handle = handle or payload.get("sessionHandle")
+                if handle:
+                    await store.delete_session(handle)
             except Exception:
                 pass
+            if user_id:
+                break
     _clear_auth_cookies(
         response,
         secure=cfg.cookie_secure,
@@ -691,8 +707,12 @@ class AuthConfigurator:
         # ── /logout ──────────────────────────────────────────────────────────
 
         @router.post("/logout")
-        async def logout(request: Request, response: Response) -> dict:
-            user_id, handle = await _end_request_session(cfg, store, request, response)
+        async def logout(
+            request: Request, response: Response, body: RefreshBody | None = None
+        ) -> dict:
+            user_id, handle = await _end_request_session(
+                cfg, store, request, response, body.refresh_token if body else None
+            )
             _emit(
                 AuthEventNames.AUTH_LOGOUT,
                 {

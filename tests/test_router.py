@@ -456,6 +456,67 @@ class TestOauthEndpoints:
         assert "refresh-token" in resp.cookies
 
 
+class TestLogoutRevokesSession:
+    """POST /logout ends the session for native clients too (#19)."""
+
+    @pytest.fixture
+    def native(self, user_store):
+        _run(user_store.create(StoredUser(email="native@example.com", hashed_password=hash_password("password123"))))
+        config = AuthConfig(access_token_secret=SECRET, cookie_secure=False, session_check_on="refresh")
+        app = FastAPI()
+        app.include_router(AuthConfigurator(config, user_store).router())
+        return TestClient(app)
+
+    @staticmethod
+    def _login(client):
+        resp = client.post(
+            "/auth/login",
+            json={"email": "native@example.com", "password": "password123"},
+            headers={"X-Auth-Strategy": "bearer"},
+        )
+        return resp.json()
+
+    @staticmethod
+    def _refresh(client, token):
+        return client.post("/auth/refresh", json={"refreshToken": token}, headers={"X-Auth-Strategy": "bearer"})
+
+    def test_bearer_header_only(self, native):
+        tokens = self._login(native)
+        resp = native.post("/auth/logout", headers={"Authorization": f"Bearer {tokens['accessToken']}"})
+        assert (resp.status_code, resp.json()) == (200, {"success": True})
+        assert self._refresh(native, tokens["refreshToken"]).status_code == 401
+
+    def test_body_refresh_token_only(self, native):
+        tokens = self._login(native)
+        assert native.post("/auth/logout", json={"refreshToken": tokens["refreshToken"]}).status_code == 200
+        assert self._refresh(native, tokens["refreshToken"]).status_code == 401
+
+    def test_rotated_body_token_does_not_end_the_session(self, native, monkeypatch):
+        import awesome_python_auth.jwt_utils as jwt_utils
+
+        real = jwt_utils.time.time
+        with monkeypatch.context() as earlier:  # else both tokens have the same iat
+            earlier.setattr(jwt_utils.time, "time", lambda: real() - 5)
+            old = self._login(native)["refreshToken"]
+        new = self._refresh(native, old).json()["refreshToken"]
+        assert new != old
+        assert native.post("/auth/logout", json={"refreshToken": old}).status_code == 200
+        assert self._refresh(native, new).status_code == 200
+
+    def test_access_cookie_only(self, native):
+        tokens = self._login(native)
+        native.cookies.set("access-token", tokens["accessToken"])
+        assert native.post("/auth/logout").status_code == 200
+        native.cookies.clear()
+        assert self._refresh(native, tokens["refreshToken"]).status_code == 401
+
+    @pytest.mark.parametrize("send", [{}, {"json": {"refreshToken": "x"}}, {"headers": {"Authorization": "Bearer x"}}])
+    def test_missing_or_bad_credentials_still_succeed(self, native, send):
+        resp = native.post("/auth/logout", **send)
+        assert (resp.status_code, resp.json()) == (200, {"success": True})
+        assert "access-token=" in resp.headers["set-cookie"]
+
+
 class TestStatefulSessionPolicies:
     def test_check_on_allcalls_rejects_revoked_session(self, user_store):
         stored = StoredUser(
