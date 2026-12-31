@@ -20,7 +20,7 @@ Supports **both authentication strategies** used by those clients:
 
 | Capability | Status in `awesome-python-auth` | Notes |
 |---|---|---|
-| Auth strategies (email/password, magic link, SMS OTP, TOTP 2FA, OAuth linking) | ✅ Implemented | Includes dedicated OAuth provider endpoints: `/oauth/{provider}` and `/oauth/{provider}/callback`. |
+| Auth strategies (email/password, magic link, SMS OTP, TOTP 2FA, OAuth linking) | ✅ Implemented | Includes `GoogleStrategy`, `GithubStrategy`, `GenericOAuthStrategy` and dedicated OAuth provider endpoints: `/oauth/{provider}` and `/oauth/{provider}/callback`. |
 | Token management (cookie/bearer, access/refresh rotation, secure cookies) | ✅ Implemented | Cookie + bearer mode, rotation, and optional `__Host-` / `__Secure-` cookie-prefix parity via `AuthConfig.cookie_prefix`. |
 | Identity Provider (IdP) mode (RS256 + JWKS + resource server validation) | ✅ Implemented | `id_provider` + `resource_server` config enables RS256 JWT issuance, `/.well-known/jwks.json`, and remote JWKS validation. |
 | Stateful sessions | ✅ Implemented | Session lifecycle is implemented with revocation checks configurable via `AuthConfig.session_check_on` (`allcalls` / `refresh` / `none`). |
@@ -246,8 +246,8 @@ All endpoints are mounted under `api_prefix` (default: `/auth`; it was `/api/aut
 ### OAuth
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/oauth/{provider}` | Start provider OAuth flow (redirect via `on_oauth_start`) |
-| `GET` | `/oauth/{provider}/callback` | Complete provider callback and create session via `on_oauth_callback` |
+| `GET` | `/oauth/{provider}` | Start provider OAuth flow (redirect via `oauth_strategies` or `on_oauth_start`) |
+| `GET` | `/oauth/{provider}/callback` | Complete provider callback and create session via `oauth_strategies` or `on_oauth_callback` |
 
 ### Account Linking
 | Method | Path | Description |
@@ -352,6 +352,47 @@ config = AuthConfig(
     on_link_verify=handle_link_verify,
 )
 ```
+
+---
+
+## Social login (Google, GitHub, any OAuth 2.0 provider)
+
+`GoogleStrategy`, `GithubStrategy` and `GenericOAuthStrategy` do the provider's side: authorization URL, `state`, PKCE
+`S256`, code exchange and profile. You decide who gets in:
+
+```python
+from awesome_python_auth import AuthConfig, GoogleStrategy, OAuthProfile
+from awesome_python_auth.models import StoredUser
+
+async def find_or_create_user(profile: OAuthProfile) -> StoredUser | None:
+    # profile.id is Google's stable id. Never match on the address alone.
+    user = await user_store.find_by_provider_account(profile.provider, profile.id)
+    if user is None and profile.email_verified:
+        user = await user_store.create(
+            StoredUser(email=profile.email, name=profile.name, login_provider=profile.provider, is_email_verified=True)
+        )
+        await user_store.link_provider_account(user.id, profile.provider, profile.id)
+    return user  # None refuses the login
+
+config = AuthConfig(
+    access_token_secret="secret",
+    oauth_strategies=[
+        GoogleStrategy(
+            client_id=os.environ["GOOGLE_CLIENT_ID"],
+            client_secret=os.environ["GOOGLE_CLIENT_SECRET"],
+            callback_url="https://myapp.com/auth/oauth/google/callback",  # as registered in Google's console
+            find_or_create_user=find_or_create_user,
+        )
+    ],
+    oauth_error_redirect="/login",  # optional: failures go to /login?error=<CODE> instead of a JSON error
+)
+```
+
+`find_by_provider_account` and `link_provider_account` are methods of your own store. The browser starts at
+`GET /auth/oauth/google`. The `state` and the PKCE verifier live for 10 minutes in a signed `HttpOnly` cookie, so a
+callback opened in another browser is refused. Error codes: `INVALID_OAUTH_STATE`, `OAUTH_ACCESS_DENIED`,
+`OAUTH_TOKEN_EXCHANGE_FAILED`, `OAUTH_PROFILE_FAILED`. Providers without a strategy keep using the `on_oauth_start` and
+`on_oauth_callback` hooks.
 
 ---
 

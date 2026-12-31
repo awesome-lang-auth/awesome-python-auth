@@ -77,6 +77,14 @@ from .oauth2_server import (
     mount_oauth2_server,
     require_oauth2_scopes,
 )
+from .oauth_strategies import (
+    GenericOAuthStrategy,
+    GithubStrategy,
+    GoogleStrategy,
+    OAuthError,
+    OAuthProfile,
+    OAuthTokens,
+)
 from .mcp_oauth_adapter import AwesomeAuthMcpOAuthProvider
 
 __all__ = [
@@ -163,6 +171,13 @@ __all__ = [
     "JwksService",
     "JwksClient",
     "JWK",
+    # Social login
+    "GenericOAuthStrategy",
+    "GithubStrategy",
+    "GoogleStrategy",
+    "OAuthError",
+    "OAuthProfile",
+    "OAuthTokens",
     # OAuth 2.1 Authorization Server & optional MCP bridge
     "OAuth2ServerConfig",
     "OAuth2Client",

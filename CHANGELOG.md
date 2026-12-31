@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Social login strategies** (`awesome_python_auth/oauth_strategies.py`): `GoogleStrategy`, `GithubStrategy` and
+  `GenericOAuthStrategy`, the counterpart of awesome-node-auth's, given in `AuthConfig.oauth_strategies`. They use PKCE
+  `S256` and a `state` bound to the browser by a signed, one-use cookie. `AuthConfig.oauth_error_redirect` sends failed
+  logins to a page. The `on_oauth_start` / `on_oauth_callback` hooks work as before for every other provider.
 - `AuthConfig.default_register` (default `True`, nothing changes): with `False` and no `on_register` hook,
   `POST /register` is not mounted, as in awesome-node-auth without `defaultRegister`.
 - `CsrfMiddleware(protected_prefixes=[...])` checks the application's own cookie-authenticated routes too. Without it,
