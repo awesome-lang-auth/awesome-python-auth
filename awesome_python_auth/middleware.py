@@ -50,6 +50,11 @@ class CsrfMiddleware(BaseHTTPMiddleware):
         ``True`` — override to ``False`` only during local development.
     cookie_same_site:
         ``SameSite`` attribute for the CSRF cookie.  Defaults to ``"lax"``.
+    protected_prefixes:
+        More path prefixes to protect, for the application's own routes that
+        rely on the auth cookies (e.g. ``["/api"]``).  Every mutating request
+        below them needs the header: the exclusions above hold only under
+        *api_prefix*.
     cookie_prefix:
         Optional ``"__Host-"`` or ``"__Secure-"`` prefix for the CSRF cookie name.
     """
@@ -62,9 +67,13 @@ class CsrfMiddleware(BaseHTTPMiddleware):
         cookie_secure: bool = True,
         cookie_same_site: str = "lax",
         cookie_prefix: str | None = None,
+        protected_prefixes: list[str] | None = None,
     ) -> None:
         super().__init__(app)
         self._prefix = api_prefix.rstrip("/")
+        self._protected_prefixes = tuple(p.rstrip("/") for p in protected_prefixes or [])
+        if "" in self._protected_prefixes:
+            raise ValueError("protected_prefixes: a prefix cannot be empty or '/'")
         self._cookie_secure = cookie_secure
         self._cookie_same_site = cookie_same_site
         self._csrf_cookie_name = f"{cookie_prefix}{_CSRF_COOKIE}" if cookie_prefix else _CSRF_COOKIE
@@ -94,6 +103,12 @@ class CsrfMiddleware(BaseHTTPMiddleware):
             return True
         return path == self._prefix or path.startswith(self._prefix + "/")
 
+    def _needs_token(self, path: str) -> bool:
+        """Return True when a mutating request to *path* must carry the CSRF header."""
+        if any(path == p or path.startswith(p + "/") for p in self._protected_prefixes):
+            return True
+        return self._is_under_prefix(path) and not self._is_excluded(path)
+
     def _is_excluded(self, path: str) -> bool:
         """Return True when CSRF validation should be skipped for *path*."""
         # Strip query string
@@ -122,9 +137,9 @@ class CsrfMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         path = request.url.path
 
-        # Only enforce CSRF for requests targeting the auth API
-        if self._is_under_prefix(path) and request.method not in _SAFE_METHODS:
-            if not self._uses_bearer(request) and not self._is_excluded(path):
+        # Only enforce CSRF for the auth API and the prefixes the application added
+        if request.method not in _SAFE_METHODS and self._needs_token(path):
+            if not self._uses_bearer(request):
                 cookie_token = self._read_csrf_cookie(request)
                 header_token = request.headers.get(_CSRF_HEADER)
                 if not cookie_token or not header_token:
