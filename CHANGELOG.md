@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `AuthConfig.default_register` (default `True`, nothing changes): with `False` and no `on_register` hook,
   `POST /register` is not mounted, as in awesome-node-auth without `defaultRegister`.
+- `CsrfMiddleware(protected_prefixes=[...])` checks the application's own cookie-authenticated routes too. Without it,
+  as before, only the routes below `api_prefix` are checked.
 
 ### Fixed
 

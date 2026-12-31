@@ -386,8 +386,12 @@ app.add_middleware(
     api_prefix="/auth",     # Default; keep equal to AuthConfig.api_prefix
     cookie_secure=True,     # Set False for local HTTP development
     cookie_same_site="lax",
+    protected_prefixes=["/api"],  # Optional: your own routes that rely on the auth cookies
 )
 ```
+
+By default only the auth routes are checked. List your own prefixes in `protected_prefixes`: every mutating request below
+them then needs the header too.
 
 ---
 

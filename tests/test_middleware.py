@@ -105,3 +105,38 @@ class TestCsrfMiddleware:
         prefixed_client = TestClient(app, raise_server_exceptions=False)
         resp = prefixed_client.get("/api/auth/me")
         assert "__Host-csrf-token" in resp.cookies
+
+
+class TestProtectedPrefixes:
+    @pytest.fixture()
+    def app_client(self):
+        app = FastAPI()
+        app.add_middleware(CsrfMiddleware, cookie_secure=False, protected_prefixes=["/api/"])
+
+        @app.post("/{path:path}")
+        async def anything(path: str):
+            return {"ok": True}
+
+        @app.get("/")
+        async def home():
+            return {"ok": True}
+
+        client = TestClient(app)
+        client.get("/")  # sets the cookie
+        return client
+
+    # "/api/login" ends like an excluded auth route, but it is the application's own.
+    @pytest.mark.parametrize("path", ["/api", "/api/items", "/api/login", "/auth/profile"])
+    def test_needs_the_header(self, app_client, path):
+        assert app_client.post(path).status_code == 403
+        token = app_client.cookies["csrf-token"]
+        assert app_client.post(path, headers={"X-CSRF-Token": token}).status_code == 200
+
+    @pytest.mark.parametrize("path", ["/apis/items", "/mcp", "/auth/login"])
+    def test_other_paths_are_unchanged(self, app_client, path):
+        assert app_client.post(path).status_code == 200
+
+    @pytest.mark.parametrize("prefix", ["", "/"])
+    def test_an_empty_prefix_is_refused(self, prefix):
+        with pytest.raises(ValueError):
+            CsrfMiddleware(FastAPI(), protected_prefixes=[prefix])
