@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `POST /logout` revokes the session of native clients too: it reads `Authorization: Bearer`, the access cookie and
+  a `{"refreshToken": "..."}` body, as awesome-node-auth does. Before, only the refresh cookie ended the session and a
+  bearer client's refresh token kept working (#19). A rotated refresh token in the body is ignored.
+
 ## [1.13.1] - 2026-12-29
 
 ### Fixed
