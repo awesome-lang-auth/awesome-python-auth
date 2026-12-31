@@ -406,6 +406,7 @@ def _build_config(
     """
     if ui_cfg is None:
         ui_cfg = getattr(config, "ui_config", None) or {}
+    strategies = {strategy.name for strategy in getattr(config, "oauth_strategies", None) or []}
     features = {
         "register": bool(
             on_register
@@ -417,8 +418,8 @@ def _build_config(
             or ui_cfg.get("features", {}).get("magicLink")
         ),
         "sms": bool(getattr(config, "on_sms_send", None) or ui_cfg.get("features", {}).get("sms")),
-        "google": bool(ui_cfg.get("features", {}).get("google")),
-        "github": bool(ui_cfg.get("features", {}).get("github")),
+        "google": "google" in strategies or bool(ui_cfg.get("features", {}).get("google")),
+        "github": "github" in strategies or bool(ui_cfg.get("features", {}).get("github")),
         "forgotPassword": bool(
             getattr(config, "on_forgot_password", None)
             or ui_cfg.get("features", {}).get("forgotPassword")

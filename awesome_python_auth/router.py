@@ -104,12 +104,20 @@ from .models import (
     ValidateSmsBody,
     Verify2faSetupBody,
 )
+from .oauth_strategies import (
+    STATE_TTL_SECONDS,
+    GenericOAuthStrategy,
+    OAuthError,
+    check_login,
+    start_login,
+)
 from .password_utils import hash_password, verify_password
 from .ui_router import _add_runtime_routes
 
 # ── Cookie / header names ────────────────────────────────────────────────────
 _BASE_ACCESS_TOKEN_COOKIE = "access-token"
 _BASE_REFRESH_TOKEN_COOKIE = "refresh-token"
+_BASE_OAUTH_STATE_COOKIE = "oauth-state"
 
 # ── Defaults ─────────────────────────────────────────────────────────────────
 _DEFAULT_ACCESS_EXPIRES = 900  # 15 minutes
@@ -1292,8 +1300,44 @@ class AuthConfigurator:
 
         # ── /oauth/* ───────────────────────────────────────────────────────────
 
+        strategies = {strategy.name: strategy for strategy in cfg.oauth_strategies or []}
+        if strategies and not secret:
+            raise ValueError("oauth_strategies need access_token_secret: it signs the OAuth state")
+        oauth_state_cookie = _cookie_name_with_prefix(_BASE_OAUTH_STATE_COOKIE, cfg.cookie_prefix)
+
+        def _oauth_failure(exc: OAuthError) -> Response:
+            if cfg.oauth_error_redirect:
+                mark = "&" if "?" in cfg.oauth_error_redirect else "?"
+                return RedirectResponse(f"{cfg.oauth_error_redirect}{mark}error={exc.code}", status_code=302)
+            return JSONResponse(
+                {"success": False, "code": exc.code, "message": str(exc)}, status_code=exc.status_code
+            )
+
+        async def _finish_strategy(strategy: GenericOAuthStrategy, request: Request) -> Any:
+            query = request.query_params
+            verifier = check_login(strategy, secret, request.cookies.get(oauth_state_cookie), query.get("state"))
+            if query.get("error") or not query.get("code"):
+                raise OAuthError("OAUTH_ACCESS_DENIED", "The provider did not grant access", 403)
+            result = await strategy.handle_callback(query["code"], verifier)
+            if result is None:
+                raise OAuthError("OAUTH_ACCESS_DENIED", "This account may not sign in", 403)
+            return result
+
         @router.get("/oauth/{provider}", include_in_schema=True)
         async def oauth_start(provider: str, request: Request):
+            if provider in strategies:
+                location, state_cookie = start_login(strategies[provider], secret, time.time())
+                redirect = RedirectResponse(url=location, status_code=302)
+                redirect.set_cookie(
+                    oauth_state_cookie,
+                    state_cookie,
+                    max_age=STATE_TTL_SECONDS,
+                    httponly=True,
+                    secure=secure,
+                    samesite="lax",  # "strict" would not come back from the provider's page
+                    path="/",
+                )
+                return redirect
             if not cfg.on_oauth_start:
                 raise HTTPException(status_code=404, detail="OAuth provider not configured")
             result = await _resolve_hook_result(cfg.on_oauth_start, provider, request)
@@ -1308,10 +1352,26 @@ class AuthConfigurator:
 
         @router.get("/oauth/{provider}/callback", include_in_schema=True)
         async def oauth_callback(provider: str, request: Request):
-            if not cfg.on_oauth_callback:
+            if provider not in strategies:
+                return await _oauth_callback(provider, request)
+            try:
+                answer = await _oauth_callback(provider, request)
+            except OAuthError as exc:
+                logger.warning("OAuth login with %s failed: %s (%s)", provider, exc.code, exc)
+                answer = _oauth_failure(exc)
+            # One use only, whatever the outcome.
+            answer.delete_cookie(oauth_state_cookie, path="/", secure=secure, httponly=True, samesite="lax")
+            return answer
+
+        async def _oauth_callback(provider: str, request: Request) -> Response:
+            strategy = strategies.get(provider)
+            if not strategy and not cfg.on_oauth_callback:
                 raise HTTPException(status_code=404, detail="OAuth provider not configured")
             try:
-                result = await _resolve_hook_result(cfg.on_oauth_callback, provider, request)
+                if strategy:
+                    result = await _finish_strategy(strategy, request)
+                else:
+                    result = await _resolve_hook_result(cfg.on_oauth_callback, provider, request)
             except Exception as exc:
                 code = getattr(exc, "code", None) or getattr(exc, "error_code", None)
                 detail = getattr(exc, "detail", None)

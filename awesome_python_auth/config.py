@@ -97,6 +97,15 @@ class AuthConfig:
         Called by ``GET /oauth/{provider}/callback``. Return the local user identity
         (or a dict containing ``userId``/``redirectTo`` fields) to complete login.
 
+    oauth_strategies:
+        Social login providers, e.g. ``[GoogleStrategy(...)]``.  See
+        :mod:`~awesome_python_auth.oauth_strategies`.  A provider listed here does
+        not use ``on_oauth_start`` / ``on_oauth_callback``; the others still do.
+
+    oauth_error_redirect:
+        Page to send the browser to when a strategy's login fails, with
+        ``?error=<CODE>`` added.  Default: ``None``, a JSON error.
+
     on_register(stored_user):
         Optional hook called immediately after a successful registration.
         Use it to send welcome emails, provision resources, etc.
@@ -201,6 +210,8 @@ class AuthConfig:
     on_link_verify: Any = None
     on_oauth_start: Any = None
     on_oauth_callback: Any = None
+    oauth_strategies: list[Any] | None = None  # list[GenericOAuthStrategy] | None
+    oauth_error_redirect: str | None = None
     on_register: Any = None  # async (stored_user) -> None  — called after registration
 
     # ── Registration ─────────────────────────────────────────────────────────
