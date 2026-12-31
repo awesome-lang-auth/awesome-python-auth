@@ -456,6 +456,31 @@ class TestOauthEndpoints:
         assert "refresh-token" in resp.cookies
 
 
+class TestDefaultRegister:
+    BODY = {"email": "new@example.com", "password": "password123", "firstName": "New", "lastName": "User"}
+
+    @staticmethod
+    def _client(store, on_register=None, **options):
+        config = AuthConfig(access_token_secret=SECRET, cookie_secure=False, **options)
+        app = FastAPI()
+        app.include_router(AuthConfigurator(config, store).router(on_register=on_register))
+        return TestClient(app)
+
+    def test_open_by_default(self, user_store):
+        assert self._client(user_store).post("/auth/register", json=self.BODY).status_code == 201
+
+    def test_not_mounted_when_off(self, user_store):
+        assert self._client(user_store, default_register=False).post("/auth/register", json=self.BODY).status_code == 404
+        assert _run(user_store.get_by_email("new@example.com")) is None
+
+    def test_a_hook_still_mounts_it(self, user_store):
+        async def on_register(user):
+            return await user_store.create(user)
+
+        client = self._client(user_store, on_register, default_register=False)
+        assert client.post("/auth/register", json=self.BODY).status_code == 201
+
+
 class TestLogoutRevokesSession:
     """POST /logout ends the session for native clients too (#19)."""
 

@@ -101,6 +101,12 @@ class AuthConfig:
         Optional hook called immediately after a successful registration.
         Use it to send welcome emails, provision resources, etc.
 
+    default_register:
+        Mount ``POST /register`` with the built-in handler when there is no
+        ``on_register`` hook.  Default: ``True``.  Set it to ``False`` when people
+        may not sign up by themselves (invitation or OAuth login only): the route
+        then answers 404, as in awesome-node-auth without ``defaultRegister``.
+
     mailer:
         Optional :class:`~awesome_python_auth.mailer.MailerConfig` instance.
         When provided, the library uses :class:`~awesome_python_auth.mailer.MailerService`
@@ -196,6 +202,10 @@ class AuthConfig:
     on_oauth_start: Any = None
     on_oauth_callback: Any = None
     on_register: Any = None  # async (stored_user) -> None  — called after registration
+
+    # ── Registration ─────────────────────────────────────────────────────────
+    # False: POST /register exists only with an on_register hook.
+    default_register: bool = True
 
 
 # Import here to avoid circular dependency

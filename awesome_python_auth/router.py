@@ -666,43 +666,45 @@ class AuthConfigurator:
 
         # ── /register ────────────────────────────────────────────────────────
 
-        @router.post("/register", status_code=201)
-        async def register(body: RegisterBody, request: Request) -> dict:
-            existing = await store.get_by_email(body.email)
-            if existing:
-                raise HTTPException(status_code=409, detail="Email already registered")
+        if on_register or cfg.default_register:
 
-            new_user = StoredUser(
-                email=body.email.lower().strip(),
-                hashed_password=hash_password(body.password),
-                first_name=body.first_name,
-                last_name=body.last_name,
-                name=f"{body.first_name} {body.last_name}".strip() or None,
-            )
+            @router.post("/register", status_code=201)
+            async def register(body: RegisterBody, request: Request) -> dict:
+                existing = await store.get_by_email(body.email)
+                if existing:
+                    raise HTTPException(status_code=409, detail="Email already registered")
 
-            if on_register:
-                new_user = await on_register(new_user)
-            else:
-                await store.create(new_user)
+                new_user = StoredUser(
+                    email=body.email.lower().strip(),
+                    hashed_password=hash_password(body.password),
+                    first_name=body.first_name,
+                    last_name=body.last_name,
+                    name=f"{body.first_name} {body.last_name}".strip() or None,
+                )
 
-            if cfg.email and cfg.email.get("enabled", False):
-                # Placeholder: send verification email
-                pass
+                if on_register:
+                    new_user = await on_register(new_user)
+                else:
+                    await store.create(new_user)
 
-            _emit(
-                AuthEventNames.USER_CREATED,
-                {
-                    "userId": new_user.id,
-                    "tenantId": getattr(new_user, "tenant_id", None),
-                    "data": {
-                        "email": _event_email(new_user.email),
-                        "method": "custom" if on_register else "default",
+                if cfg.email and cfg.email.get("enabled", False):
+                    # Placeholder: send verification email
+                    pass
+
+                _emit(
+                    AuthEventNames.USER_CREATED,
+                    {
+                        "userId": new_user.id,
+                        "tenantId": getattr(new_user, "tenant_id", None),
+                        "data": {
+                            "email": _event_email(new_user.email),
+                            "method": "custom" if on_register else "default",
+                        },
                     },
-                },
-                request,
-            )
+                    request,
+                )
 
-            return {"success": True, "userId": new_user.id}
+                return {"success": True, "userId": new_user.id}
 
         # ── /logout ──────────────────────────────────────────────────────────
 
