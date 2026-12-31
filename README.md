@@ -367,6 +367,9 @@ async def my_on_register(user: StoredUser) -> StoredUser:
 app.include_router(configurator.router(on_register=my_on_register))
 ```
 
+`POST /register` is open to anyone by default. When people may not sign up by themselves (invitations, or OAuth login
+only), set `AuthConfig(default_register=False)`: without an `on_register` hook the route is not mounted.
+
 ---
 
 ## CSRF Middleware

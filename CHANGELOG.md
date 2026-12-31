@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `AuthConfig.default_register` (default `True`, nothing changes): with `False` and no `on_register` hook,
+  `POST /register` is not mounted, as in awesome-node-auth without `defaultRegister`.
+
 ### Fixed
 
 - `POST /logout` revokes the session of native clients too: it reads `Authorization: Bearer`, the access cookie and
